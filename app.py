@@ -7,10 +7,11 @@ Development:   python app.py run
 Production:    gunicorn -w 2 --threads 4 --preload -b 127.0.0.1:8088 app:app
 """
 
-VERSION = "1.3.0"
+VERSION = "1.4.0"
 
 import argparse
 import bisect
+import contextlib
 import csv
 import datetime
 import getpass
@@ -177,7 +178,8 @@ def connect():
 def init_db():
     os.makedirs(DATA_DIR, exist_ok=True)
     con = connect()
-    os.chmod(DB_PATH, 0o600)  # contains the password hashes
+    with contextlib.suppress(OSError):  # some mounts and foreign owners do not allow it
+        os.chmod(DB_PATH, 0o600)  # contains the password hashes
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(SCHEMA)
     if not con.execute("SELECT 1 FROM sections LIMIT 1").fetchone():
@@ -226,9 +228,9 @@ def make_backup(force_name=None, auto=False):
     out.close()
     src.close()
     os.replace(tmp, dst)
-    kind = "ipam-2" if auto else "pre-restore-"
-    if BACKUP_KEEP > 0 and name.startswith(kind):
-        for old in [f for f in backup_files() if f.startswith(kind)][BACKUP_KEEP:]:
+    kind = r"ipam-\d{4}-\d{2}-\d{2}\.db" if auto else r"pre-restore-.*"
+    if BACKUP_KEEP > 0 and re.fullmatch(kind, name):
+        for old in [f for f in backup_files() if re.fullmatch(kind, f)][BACKUP_KEEP:]:
             try:
                 os.remove(os.path.join(BACKUP_DIR, old))
             except OSError:
@@ -265,7 +267,8 @@ if _hops > 0:
     _direct = app.wsgi_app
     _proxied = ProxyFix(_direct, x_for=_hops, x_proto=_hops, x_host=_hops, x_prefix=_hops)
     app.wsgi_app = lambda env, start: (
-        _proxied if TRUSTED_PROXIES or env.get("REMOTE_ADDR") in ("127.0.0.1", "::1") else _direct)(env, start)
+        _proxied if TRUSTED_PROXIES or env.get("REMOTE_ADDR") in ("127.0.0.1", "::1", "::ffff:127.0.0.1", "", None)
+        else _direct)(env, start)  # no address: unix socket
 
 init_db()
 app.secret_key = load_secret()
@@ -451,6 +454,7 @@ def require(role="viewer", lock=True):
             if ROLES.get(u["role"], 0) < ROLES[role]:
                 raise ApiError("Dafür fehlt dir die Berechtigung", 403)
             if lock and request.method not in ("GET", "HEAD", "OPTIONS"):
+                request.get_data()  # wait for a slow upload before locking
                 db().execute("BEGIN IMMEDIATE")  # checks and writes belong together, other writers wait
             return fn(*a, **kw)
         return wrapper
@@ -502,6 +506,7 @@ def _start_session(row):
 @app.post("/api/setup")
 def api_setup():
     con = db()
+    request.get_data()
     con.execute("BEGIN IMMEDIATE")
     if con.execute("SELECT COUNT(*) FROM users").fetchone()[0] > 0:
         raise ApiError("Einrichtung wurde bereits abgeschlossen", 409)
@@ -837,7 +842,7 @@ def rebalance(con, p):
         "UPDATE addresses SET subnet_id=(SELECT id FROM subnets WHERE section_id=? AND start_key<=ip_key AND end_key>=ip_key "
         f"ORDER BY prefix DESC LIMIT 1) WHERE id IN (SELECT a.id {here[0]})", (p["section_id"], *here[1]))
     net = ipaddress.ip_network(p["cidr"])
-    for a in con.execute(f"SELECT a.ip {here[0]}", here[1]):
+    for a in con.execute(f"SELECT a.ip {here[0]} AND s.cidr=?", (*here[1], p["cidr"])):
         if is_system_addr(ipaddress.ip_address(a["ip"]), net):
             raise ApiError(f"{a['ip']} ist schon vergeben, wäre in {net} aber Netz- oder Broadcastadresse")
 
@@ -1053,6 +1058,8 @@ def api_scan(sid):
             r = subprocess.run([ping, "-c", "1", "-W", "1", "-n", str(ip)],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
             return r.returncode
+        except OSError:  # ping could not be started
+            return 2
         except Exception:
             return 1
 
@@ -1637,7 +1644,7 @@ def xlsx_response(sheets, overview, filename):
     used_titles = {ws.title}
     status_idx = [c[1] for c in EXPORT_COLS].index("status_label")
     for n, (title, rows) in enumerate(sheets, start=1):
-        base = re.sub(r"[\[\]:*?/\\]", "_", title)[:31] or f"Netz{n}"
+        base = re.sub(r"[\[\]:*?/\\]", "_", ILLEGAL_CHARACTERS_RE.sub("", title))[:31] or f"Netz{n}"
         t, i = base, 2
         while t in used_titles:
             suffix = f" ({i})"

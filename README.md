@@ -133,20 +133,20 @@ Other commands: `create-user <name> --role admin|editor|viewer`, `list-users`, `
 ## Backups
 
 - **Automatic:** one SQLite copy per day in `data/backups/` (last 14 are kept; with the `docker run` example they are inside the `pyipam-data` volume).
-- **Manual:** *Export* menu (Excel, CSV) or *Verwaltung → Backup* (JSON, SQLite file). JSON backups can be restored in the UI.
+- **Manual:** *Export* menu (Excel, CSV) or *Verwaltung → Backup* (JSON, SQLite file). JSON backups and the copies on the server can be restored in the UI.
 - These backups live on the same server – copy `data/backups/` or an Excel export somewhere else regularly.
 
 ### Restore
 
-- **In the UI:** *Verwaltung → Backup* restores a JSON backup. Sections, networks, addresses, IP ranges and VLANs are replaced, user accounts and the change log stay. A copy of the current state is saved first (`pre-restore-…`).
+- **In the UI:** *Verwaltung → Backup* restores a JSON backup or one of the copies on the server. Sections, networks, addresses, IP ranges and VLANs are replaced, user accounts and the change log stay. A copy of the current state is saved first (`pre-restore-…`).
 - **By hand,** if the UI no longer starts. This brings back the user accounts of that day as well:
 
 ```bash
 cd /opt/pyipam
 sudo systemctl stop pyipam                                  # Docker: docker compose stop
 old=data/before-$(date +%F-%H%M%S)                           # keep the current state
-sudo mkdir "$old" && sudo mv data/ipam.db* "$old/"
-sudo cp data/backups/<copy>.db data/ipam.db
+sudo mkdir "$old" && sudo sh -c "mv data/ipam.db* '$old/'" \
+  && sudo cp data/backups/<copy>.db data/ipam.db
 sudo chown pyipam:pyipam data/ipam.db                       # Docker: chown 1000:1000
 sudo systemctl start pyipam                                 # Docker: docker compose start
 ```

@@ -287,7 +287,17 @@
   "Belegt": "Used",
   "Nutzbar": "Usable",
   "Auslastung": "Usage",
-  "komplett": "complete"
+  "komplett": "complete",
+  "Die Sitzung ist abgelaufen. Deine Eingaben bleiben erhalten.": "Your session has expired. What you typed is kept.",
+  "{n} Fehler, die ersten {max}:": "{n} errors, the first {max}:",
+  "Netz- oder Broadcastadresse": "network or broadcast address",
+  "Suche": "Search",
+  "Filter": "Filter",
+  "Alle auswählen": "Select all",
+  "{v} auswählen": "Select {v}",
+  "Noch sind keine Netze eingetragen.": "No networks have been added yet.",
+  "Die tägliche Sicherung ist abgeschaltet (IPAM_BACKUP_KEEP=0). Ordner:": "The daily backup is switched off (IPAM_BACKUP_KEEP=0). Folder:",
+  "Einspielen…": "Restore…"
  },
  "server": {
   "Sitzung abgelaufen oder CSRF-Token ungültig – bitte Seite neu laden.": "Session expired or invalid CSRF token – please reload the page.",

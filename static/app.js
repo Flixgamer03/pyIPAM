@@ -113,7 +113,8 @@
   const ipToInt = (s) => s.split('.').reduce((a, o) => a * 256 + Number(o), 0);
 
   // ================================================================== API
-  async function api(method, url, data) {
+  let relogin = null; // one login dialog for all requests that fail at the same time
+  async function api(method, url, data, again = true) {
     const opt = { method, headers: {}, credentials: 'same-origin' };
     if (method !== 'GET') opt.headers['X-CSRF-Token'] = state.csrf;
     if (data !== undefined) {
@@ -124,13 +125,25 @@
     try { r = await fetch(url, opt); } catch { throw new Error(tr('Server nicht erreichbar')); }
     let j = null;
     try { j = await r.json(); } catch { /* not a JSON response */ }
-    if (r.status === 401 && !url.startsWith('api/login') && !url.startsWith('api/me')) {
-      state.user = null;
-      await boot();
-      throw new Error(tr('Bitte erneut anmelden'));
+    if ((r.status === 401 || r.status === 403) && again && state.user && !/^api\/(session|login|logout|me)/.test(url)) {
+      const s = await api('GET', 'api/session');
+      const fresh = s.csrf !== state.csrf;
+      state.csrf = s.csrf;
+      if (!s.user) await (relogin ??= loginModal().finally(() => { relogin = null; }));
+      if (!s.user || fresh) return api(method, url, data, false);
+    }
+    if ((r.status === 409 || r.status === 404) && data?.updated_at && cur && location.hash.startsWith(`#/subnet/${cur.id}`)) {
+      reloadSubnet().catch(() => {}); // someone else was faster: show their state behind the open dialog
     }
     if (!r.ok) throw new Error(j && j.error ? trServer(j.error) : tr('Fehler {code}', { code: r.status }));
     return j;
+  }
+
+  // For the page itself: once the user has moved on, a late answer never arrives (and cannot overwrite the new page)
+  let page = 0;
+  async function pageGet(url) {
+    const mine = page;
+    try { return await api('GET', url); } finally { if (mine !== page) await new Promise(() => {}); }
   }
 
   // ================================================================== UI building blocks
@@ -138,35 +151,46 @@
     const el = document.createElement('div');
     el.className = `toast ${type === 'err' ? 'err' : ''}`;
     el.innerHTML = `${icon(type === 'err' ? 'alert' : 'check')}<span>${esc(msg)}</span>`;
-    $('#toasts').appendChild(el);
+    const box = $('#toasts');
+    box.appendChild(el);
+    if (box.showPopover) { // top layer again, above an open dialog (Firefox before 125 does not have it)
+      if (box.matches(':popover-open')) box.hidePopover();
+      box.showPopover();
+    }
     setTimeout(() => { el.style.transition = 'opacity .3s'; el.style.opacity = '0'; }, type === 'err' ? 5000 : 2600);
     setTimeout(() => el.remove(), type === 'err' ? 5400 : 3000);
   }
 
-  function openModal({ title, sub = '', size = '', body, onMount, onClose }) {
-    const bd = document.createElement('div');
-    bd.className = 'modal-backdrop';
-    bd.innerHTML = `<div class="modal ${size}" role="dialog" aria-modal="true">
-      <div class="modal-head"><div><h3>${esc(title)}</h3>${sub ? `<div class="sub">${sub}</div>` : ''}</div>
-      <button type="button" class="btn ghost icon sm x" data-close title="${tr('Schließen')}">${icon('x')}</button></div>${body}</div>`;
-    $('#modal-root').appendChild(bd);
-    let downOnBackdrop = false;
-    const m = { el: bd.querySelector('.modal'), backdrop: bd };
-    m.close = () => { if (!bd.isConnected) return; bd.remove(); onClose && onClose(); };
-    bd.addEventListener('mousedown', (e) => { downOnBackdrop = e.target === bd; });
-    bd.addEventListener('click', (e) => {
-      if ((e.target === bd && downOnBackdrop) || e.target.closest('[data-close]')) m.close();
+  let fieldId = 0;
+  function linkLabels(root) {
+    $$('.field', root).forEach((f) => {
+      const [label, group, input] = [$('label', f), $('.segmented', f), $('input, select, textarea', f)];
+      if (group) { group.setAttribute('role', 'radiogroup'); group.setAttribute('aria-label', label.textContent); } else { input.id ||= `f${++fieldId}`; label.htmlFor = input.id; }
     });
+  }
+
+  function openModal({ title, sub = '', size = '', body, onMount, onClose }) {
+    const el = document.createElement('dialog');
+    el.className = `modal ${size}`;
+    el.setAttribute('aria-label', title);
+    el.innerHTML = `<div class="modal-head"><div><h3>${esc(title)}</h3>${sub ? `<div class="sub">${sub}</div>` : ''}</div>
+      <button type="button" class="btn ghost icon sm x" data-close title="${tr('Schließen')}">${icon('x')}</button></div>${body}`;
+    $('#modal-root').appendChild(el);
+    const m = { el, close: () => el.close() };
+    el.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) el.close(); });
+    el.addEventListener('close', () => { el.remove(); onClose && onClose(); });
+    linkLabels(el);
     onMount && onMount(m);
+    el.showModal();
     return m;
   }
 
   function formModal({ title, sub, size, fields, submit = tr('Speichern'), danger = false, left = '', onSubmit, onMount, onClose }) {
     const body = `<form novalidate autocomplete="off"><div class="modal-body"><div class="err hidden"></div>${fields}</div>
       <div class="modal-foot">${left ? `<div class="left">${left}</div>` : ''}
-      <button type="button" class="btn" data-close>${tr('Abbrechen')}</button>
-      <button type="submit" class="btn ${danger ? 'solid-danger' : 'primary'}">${esc(submit)}</button></div></form>`;
-    return openModal({
+      <button type="button" class="btn" data-close ${danger ? 'autofocus' : ''}>${submit ? tr('Abbrechen') : tr('Schließen')}</button>
+      ${submit ? `<button type="submit" class="btn ${danger ? 'solid-danger' : 'primary'}">${esc(submit)}</button>` : ''}</div></form>`;
+    const modal = openModal({
       title, sub, size, body, onClose,
       onMount: (m) => {
         const form = m.el.querySelector('form');
@@ -174,7 +198,7 @@
         m.error = (msg) => { const e = form.querySelector('.err'); e.textContent = msg || ''; e.classList.toggle('hidden', !msg); };
         form.addEventListener('submit', async (ev) => {
           ev.preventDefault();
-          const btn = form.querySelector('[type=submit]');
+          const btn = form.querySelector('[type=submit]') || {};
           if (btn.disabled) return;
           btn.disabled = true;
           m.error('');
@@ -184,10 +208,11 @@
           } catch (e) { m.error(e.message); } finally { btn.disabled = false; }
         });
         onMount && onMount(m);
-        const f = form.querySelector('[autofocus]') || form.querySelector('input:not([type=hidden]):not([type=radio]):not([type=checkbox]), select, textarea');
-        if (f) setTimeout(() => { f.focus(); if (f.select && f.value) f.select(); }, 40);
       },
     });
+    const f = $('input[autofocus]', modal.form) || $('input:not([type=hidden]):not([type=radio]):not([type=checkbox]), select, textarea', modal.form);
+    if (f) { f.focus(); if (f.select && f.value) f.select(); }
+    return modal;
   }
 
   function confirmBox({ title, text, ok = tr('Löschen'), danger = true }) {
@@ -197,6 +222,19 @@
         title, size: 'sm', fields: `<p style="margin:0 0 6px;color:var(--text-2)">${text}</p>`, submit: ok, danger,
         onSubmit: () => { done = true; resolve(true); },
         onClose: () => { if (!done) resolve(false); },
+      });
+    });
+  }
+
+  // The session has ended while a dialog was open: sign in on top of it, nothing that was typed gets lost
+  function loginModal() {
+    return new Promise((resolve, reject) => {
+      formModal({
+        title: tr('Bitte erneut anmelden'), sub: tr('Die Sitzung ist abgelaufen. Deine Eingaben bleiben erhalten.'), size: 'sm', submit: tr('Anmelden'),
+        fields: `<div class="field"><label>${tr('Benutzername')}</label><input class="input" name="username" autocomplete="username" value="${esc(state.user.username)}" readonly></div>
+          <div class="field"><label>${tr('Passwort')}</label><input class="input" type="password" name="password" autocomplete="current-password" autofocus></div>`,
+        onSubmit: async (f) => { const s = await api('POST', 'api/login', f); Object.assign(state, { csrf: s.csrf, user: s.user }); resolve(); },
+        onClose: () => reject(new Error(tr('Bitte erneut anmelden'))),
       });
     });
   }
@@ -258,7 +296,8 @@
 
   async function boot() {
     const s = await api('GET', 'api/session').catch((e) => {
-      appEl.innerHTML = `<div class="auth"><div class="auth-card"><h1>${tr('Keine Verbindung')}</h1><p>${esc(e.message)}</p><button class="btn primary" onclick="location.reload()">${tr('Erneut versuchen')}</button></div></div>`;
+      appEl.innerHTML = `<div class="auth"><div class="auth-card"><h1>${tr('Keine Verbindung')}</h1><p>${esc(e.message)}</p><button class="btn primary" id="retry">${tr('Erneut versuchen')}</button></div></div>`;
+      $('#retry').addEventListener('click', () => location.reload());
       return null;
     });
     if (!s) return;
@@ -286,7 +325,8 @@
     </form></div>`;
     $('#lang-link').addEventListener('click', (e) => { e.preventDefault(); switchLang(); });
     const f = $('#auth-form');
-    setTimeout(() => (setup ? f.password : f.username).focus(), 30);
+    linkLabels(f);
+    (setup ? f.password : f.username).focus();
     f.addEventListener('submit', async (e) => {
       e.preventDefault();
       const err = $('.err', f);
@@ -344,10 +384,10 @@
       <div class="main">
         <header class="topbar">
           <button class="btn ghost icon menu-btn" id="menu-btn" title="${tr('Menü')}">${icon('menu')}</button>
-          <div class="search">${icon('search')}<input id="q" placeholder="${tr('IP, Hostname, MAC oder Netz suchen…')}" autocomplete="off" spellcheck="false"><kbd>/</kbd>
+          <div class="search">${icon('search')}<input id="q" aria-label="${tr('Suche')}" placeholder="${tr('IP, Hostname, MAC oder Netz suchen…')}" autocomplete="off" spellcheck="false"><kbd>/</kbd>
             <div class="search-results hidden" id="qres"></div></div>
           <div class="spacer"></div>
-          <div class="dd"><button class="btn" id="export-all">${icon('download')} Export</button></div>
+          <div class="dd"><button class="btn" id="export-all" title="Export">${icon('download')} <span class="long">Export</span></button></div>
         </header>
         <section class="view" id="view"></section>
       </div>
@@ -378,7 +418,7 @@
       isAdmin() && { label: tr('SQLite-Datenbank'), icon: 'db', href: 'api/backup/db', download: true },
     ]));
     $('#menu-btn').addEventListener('click', () => $('#shell').classList.toggle('nav-open'));
-    $('.sidebar').addEventListener('click', (e) => { if (e.target.closest('a')) $('#shell').classList.remove('nav-open'); });
+    $('#shell').addEventListener('click', (e) => { if (e.target.id === 'shell' || e.target.closest('.sidebar a')) $('#shell').classList.remove('nav-open'); });
     $('#tree').addEventListener('click', (e) => {
       const h = e.target.closest('.tree-sec-head');
       if (!h) return;
@@ -393,6 +433,7 @@
     view.addEventListener('input', onViewInput);
     view.addEventListener('change', onViewChange);
     view.addEventListener('mouseover', onTileHover);
+    view.addEventListener('keydown', onTileKey);
     view.addEventListener('mousemove', moveTooltip);
     view.addEventListener('mouseout', (e) => { if (e.target.closest('.tile')) $('#tooltip').hidden = true; });
     $('.sidebar').addEventListener('click', onViewClick);
@@ -435,6 +476,8 @@
   // ================================================================== Router
   async function route() {
     if (!state.user) return;
+    page++;
+    $$('dialog').forEach((d) => d.close());
     const h = location.hash.replace(/^#/, '') || '/';
     const [path, qs] = h.split('?');
     const parts = path.split('/').filter(Boolean);
@@ -461,12 +504,12 @@
   // ================================================================== Dashboard
   async function viewDashboard() {
     setTitle(tr('Übersicht'));
-    const d = await api('GET', 'api/dashboard');
+    const d = await pageGet('api/dashboard');
     const view = $('#view');
     if (!d.subnet_count) {
       view.innerHTML = `<div class="card"><div class="welcome">
         <img class="logo" src="static/favicon.svg" alt="" style="width:56px;height:56px;margin:0 auto">
-        <h2>${tr("Los geht's")}</h2><p>${tr('Lege dein erstes Subnetz an, z. B. {net}. Danach kannst du Adressen direkt in der Belegungskarte per Klick erfassen.', { net: '<span class="mono">192.168.1.0/24</span>' })}</p>
+        <h2>${tr("Los geht's")}</h2><p>${!canEdit() ? tr('Noch sind keine Netze eingetragen.') : tr('Lege dein erstes Subnetz an, z. B. {net}. Danach kannst du Adressen direkt in der Belegungskarte per Klick erfassen.', { net: '<span class="mono">192.168.1.0/24</span>' })}</p>
         ${canEdit() ? `<button class="btn primary" data-act="new-subnet">${icon('plus')} ${tr('Erstes Subnetz anlegen')}</button>` : ''}
       </div></div>`;
       return;
@@ -487,7 +530,7 @@
       <div class="dash-grid">
         <div class="card"><div class="card-head"><h2>${tr('Am stärksten ausgelastet')}</h2></div><div class="card-body flush">
           ${d.top.map((s) => `<a class="util-row" href="#/subnet/${s.id}"><div><div class="mono">${esc(s.cidr)}</div><div class="muted" style="font-size:12.5px">${esc(s.name || s.section_name)}</div></div>
-            <div class="bar ${barCls(s.usage)}"><i style="width:${s.usage}%"></i></div><div class="pct">${s.used} / ${capLabel(s)}</div></a>`).join('')}
+            <div class="bar ${barCls(s.usage)}"><i style="width:${s.usage}%"></i></div><div class="pct">${fmtNum(s.used)} / ${capLabel(s)}</div></a>`).join('')}
         </div></div>
         <div>
           <div class="card"><div class="card-head"><h2>${tr('Adressen nach Status')}</h2></div><div class="card-body">
@@ -507,15 +550,15 @@
 
   // ================================================================== Subnet view
   async function viewSubnet(id, params) {
-    const d = await api('GET', `api/subnets/${id}`);
-    const keep = cur && cur.id === id;
+    const d = await pageGet(`api/subnets/${id}`);
+    const keep = cur && cur.id === id && !params.has('ip'); // a filter must not hide the hit
     cur = { id, d, filter: keep ? cur.filter : '', status: keep ? cur.status : '', sort: keep ? cur.sort : { k: 'ip', dir: 1 }, sel: new Set() };
-    renderSubnet(params && params.get('ip'));
+    renderSubnet(params.get('ip'));
   }
 
   async function reloadSubnet() {
     if (!cur) return;
-    cur.d = await api('GET', `api/subnets/${cur.id}`);
+    cur.d = await pageGet(`api/subnets/${cur.id}`);
     cur.sel.clear();
     renderSubnet();
     refreshMeta();
@@ -561,7 +604,7 @@
       ${children.length ? `<div class="card"><div class="card-head"><h2>${icon('split')} ${tr('Unternetze')} <span class="count">${children.length}</span></h2></div>
         <div class="card-body"><div class="children">${children.map((ch) => `<a class="child-card" href="#/subnet/${ch.id}">
           <div class="mono">${esc(ch.cidr)}</div><div class="muted">${esc(ch.name || '—')}${ch.vlan_number != null ? ` · VLAN ${esc(ch.vlan_number)}` : ''}</div>
-          <div class="bar ${barCls(ch.usage)}"><i style="width:${ch.usage}%"></i></div><div class="muted" style="margin-top:6px">${tr('{n} / {max} belegt', { n: ch.used, max: capLabel(ch) })}</div></a>`).join('')}</div></div></div>` : ''}
+          <div class="bar ${barCls(ch.usage)}"><i style="width:${ch.usage}%"></i></div><div class="muted" style="margin-top:6px">${tr('{n} / {max} belegt', { n: fmtNum(ch.used), max: capLabel(ch) })}</div></a>`).join('')}</div></div></div>` : ''}
 
       <div class="card" id="addr-card">
         <div class="card-head">
@@ -570,7 +613,7 @@
           <span class="spacer"></span>
           <div class="toolbar">
             <div class="chips" id="status-chips"></div>
-            <input class="input" data-act="addr-filter" placeholder="${tr('Filtern…')}" value="${esc(cur.filter)}">
+            <input class="input" data-act="addr-filter" aria-label="${tr('Filter')}" placeholder="${tr('Filtern…')}" value="${esc(cur.filter)}">
           </div>
         </div>
         <div id="bulkbar"></div>
@@ -631,10 +674,10 @@
       $('#addr-table').innerHTML = emptyState('search', tr('Keine Treffer für diesen Filter.'));
     } else {
       $('#addr-table').innerHTML = `<table class="t"><thead><tr>
-        ${ed ? `<th class="chk"><input type="checkbox" data-act="sel-all" ${list.every((a) => cur.sel.has(a.id)) ? 'checked' : ''}></th>` : ''}
+        ${ed ? `<th class="chk"><input type="checkbox" data-act="sel-all" aria-label="${tr('Alle auswählen')}" ${list.every((a) => cur.sel.has(a.id)) ? 'checked' : ''}></th>` : ''}
         ${th('ip', tr('IP-Adresse'))}${th('hostname', 'Hostname')}${th('status', 'Status')}${th('description', tr('Beschreibung'))}${th('mac', 'MAC')}${th('device_type', tr('Typ'))}${th('owner', tr('Besitzer'))}${th('last_seen', tr('Zuletzt online'))}<th></th>
       </tr></thead><tbody>${list.map((a) => `<tr data-ip="${esc(a.ip)}">
-        ${ed ? `<td class="chk"><input type="checkbox" data-act="sel" data-id="${a.id}" ${cur.sel.has(a.id) ? 'checked' : ''}></td>` : ''}
+        ${ed ? `<td class="chk"><input type="checkbox" data-act="sel" aria-label="${tr('{v} auswählen', { v: esc(a.ip) })}" data-id="${a.id}" ${cur.sel.has(a.id) ? 'checked' : ''}></td>` : ''}
         <td class="ip">${alive.has(a.ip) ? `<span class="online-dot" title="${tr('Antwortet auf Ping')}"></span>` : ''}<span class="copy" data-act="copy" data-v="${esc(a.ip)}" title="${tr('Kopieren')}">${esc(a.ip)}</span>
           ${a.ip === s.gateway ? ' <span class="badge outline">GW</span>' : ''}
           ${a.subnet_id !== s.id ? ` <a class="badge outline" href="#/subnet/${a.subnet_id}" title="${tr('Gehört zu Unternetz')}">${esc(a.subnet_cidr)}</a>` : ''}</td>
@@ -710,7 +753,8 @@
         if (kids.some(([x, y]) => n >= x && n <= y)) cls.push('child');
         const rg = !cls.includes('sys') && ranges.find(([x, y]) => n >= x && n <= y);
         if (rg) cls.push('rg');
-        tiles.push(`<div class="${cls.join(' ')}" data-ip="${ip}"${rg ? ` style="--rg:var(--rg-${esc(rg[2])})"` : ''}>${n % 256}</div>`);
+        const label = [ip, a ? a.hostname : '', a ? state.statuses[a.status] : tr(cls.includes('sys') ? 'Netz- oder Broadcastadresse' : cls.includes('found') ? 'online, nicht erfasst' : 'frei')].filter(Boolean).join(', ');
+        tiles.push(`<button type="button" class="${cls.join(' ')}" data-ip="${ip}" tabindex="${i ? -1 : 0}" aria-label="${esc(label)}"${rg ? ` style="--rg:var(--rg-${esc(rg[2])})"` : ''}>${n % 256}</button>`);
       }
       html += `<div class="hm-block">${size > 256 ? `<h4>${intToIp(base + b)}/24</h4>` : ''}<div class="hostmap cols-16">${tiles.join('')}</div></div>`;
     }
@@ -746,6 +790,18 @@
     const y = e.clientY + 18 + tt.offsetHeight > window.innerHeight ? e.clientY - tt.offsetHeight - 10 : e.clientY + 18;
     tt.style.left = `${x}px`;
     tt.style.top = `${y}px`;
+  }
+
+  // One tab stop for the whole map, the arrow keys move inside it
+  function onTileKey(e) {
+    const t = e.target.closest('.tile');
+    if (!t) return;
+    const row = getComputedStyle(t.parentElement).gridTemplateColumns.split(' ').length;
+    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -row, ArrowDown: row }[e.key];
+    const next = step && $$('.tile')[$$('.tile').indexOf(t) + step];
+    if (!step) return;
+    e.preventDefault();
+    if (next) { t.tabIndex = -1; next.tabIndex = 0; next.focus(); }
   }
 
   function onTileClick(t) {
@@ -802,10 +858,9 @@
       title: isNew ? tr('Adresse hinzufügen') : (ed ? tr('Adresse bearbeiten') : tr('Adresse')),
       sub: !isNew ? `<span class="mono">${esc(a.ip)}</span> in ${esc(a.subnet_cidr || s.cidr)}` : (quick ? '' : `in <span class="mono">${esc(s.cidr)}</span>`),
       fields,
-      submit: isNew ? tr('Hinzufügen') : tr('Speichern'),
+      submit: ed && (isNew ? tr('Hinzufügen') : tr('Speichern')),
       left: !isNew && ed ? `<button type="button" class="btn danger" data-x="delete">${icon('trash')} ${tr('Löschen')}</button>` : '',
       onSubmit: async (f, mm) => {
-        if (!ed) return true;
         const payload = { subnet_id: s.id, ip: f.ip, hostname: f.hostname, status: f.status, description: f.description, mac: f.mac, device_type: f.device_type, owner: f.owner, note: f.note };
         if (isNew) await api('POST', 'api/addresses', payload);
         else await api('PUT', `api/addresses/${a.id}`, { ...payload, updated_at: a.updated_at });
@@ -846,12 +901,16 @@
   }
 
   async function fillNextFree(input, notify = true) {
+    const chosen = () => `${input.form.range?.value || ''}|${input.value}`;
+    const before = chosen();
     const range = input.form.range ? input.form.range.value : '';
     try {
       const r = await api('GET', `api/subnets/${cur.id}/next-free${range ? `?range=${range}` : ''}`);
+      if (chosen() !== before) return; // typed or chosen something else in the meantime
       input.value = r.ip;
       if (document.activeElement === input || notify) { input.focus(); input.select(); }
     } catch (e) {
+      if (chosen() !== before) return;
       if (range) input.value = ''; // do not keep an address from outside the chosen range
       if (notify) toast(e.message, 'err');
     }
@@ -1016,7 +1075,7 @@
         const r = await api('POST', `api/subnets/${s.id}/import`, { csv: f.csv, update: !!f.update });
         await reloadSubnet();
         const sum = tr('{created} neu · {updated} aktualisiert · {skipped} übersprungen', r);
-        if (r.errors.length) infoModal(tr('Import abgeschlossen'), `<p>${sum}</p><p><b>${tr('{n} Fehler:', { n: r.errors.length })}</b></p><div class="result-list">${r.errors.map((e) => esc(trServer(e))).join('<br>')}</div>`);
+        if (r.failed) infoModal(tr('Import abgeschlossen'), `<p>${sum}</p><p><b>${tr(r.failed > r.errors.length ? '{n} Fehler, die ersten {max}:' : '{n} Fehler:', { n: r.failed, max: r.errors.length })}</b></p><div class="result-list">${r.errors.map((e) => esc(trServer(e))).join('<br>')}</div>`);
         else toast(`Import: ${sum}`);
       },
     });
@@ -1113,6 +1172,7 @@
       try { await api('DELETE', `api/users/${u.id}`); toast(tr('Benutzer gelöscht')); viewAdmin('users'); } catch (e) { toast(e.message, 'err'); }
     },
     restore: () => $('#restore-file').click(),
+    'restore-copy': (t) => restore({ file: t.dataset.f }, esc(t.dataset.f)),
     'log-more': () => loadLog(true),
   };
 
@@ -1124,9 +1184,10 @@
     const fn = ACTIONS[t.dataset.act];
     if (fn) { e.preventDefault(); e.stopPropagation(); fn(t, e); }
   }
+  let filterTimer = null;
   function onViewInput(e) {
     const t = e.target;
-    if (t.dataset.act === 'addr-filter') { cur.filter = t.value; renderAddrTable(); }
+    if (t.dataset.act === 'addr-filter') { cur.filter = t.value; clearTimeout(filterTimer); filterTimer = setTimeout(renderAddrTable, 120); }
     if (t.dataset.act === 'log-filter') { clearTimeout(logState.timer); logState.timer = setTimeout(() => { logState.q = t.value; loadLog(false); }, 250); }
   }
   function onViewChange(e) {
@@ -1149,7 +1210,7 @@
   // ================================================================== VLANs
   async function viewVlans() {
     setTitle('VLANs');
-    state.vlans = await api('GET', 'api/vlans');
+    state.vlans = await pageGet('api/vlans');
     const ed = canEdit();
     $('#view').innerHTML = `
       <div class="page-head"><div class="titles"><h1>VLANs</h1><p class="desc">${tr('Ordne Subnetze ihren VLANs zu – die Zuordnung erfolgt im Subnetz-Dialog.')}</p></div>
@@ -1158,8 +1219,8 @@
         ${state.vlans.map((v) => `<tr><td><span class="badge accent mono">${esc(v.number)}</span></td><td><b style="font-weight:600">${esc(v.name)}</b></td>
           <td class="muted"><div class="trunc">${esc(v.description)}</div></td>
           <td>${v.subnets.map((s) => `<a class="mono" href="#/subnet/${s.id}">${esc(s.cidr)}</a>`).join(', ') || '<span class="faint">–</span>'}</td>
-          <td class="actions-col">${ed ? `<div class="row-actions"><button class="btn ghost icon sm" data-act="vlan-edit" data-id="${v.id}">${icon('edit')}</button>
-            <button class="btn ghost icon sm danger" data-act="vlan-del" data-id="${v.id}">${icon('trash')}</button></div>` : ''}</td></tr>`).join('')}
+          <td class="actions-col">${ed ? `<div class="row-actions"><button class="btn ghost icon sm" data-act="vlan-edit" data-id="${v.id}" title="${tr('Bearbeiten')}">${icon('edit')}</button>
+            <button class="btn ghost icon sm danger" data-act="vlan-del" data-id="${v.id}" title="${tr('Löschen')}">${icon('trash')}</button></div>` : ''}</td></tr>`).join('')}
         </tbody></table>` : emptyState('layers', tr('Noch keine VLANs angelegt.'))}</div></div>`;
   }
 
@@ -1183,14 +1244,16 @@
     setTitle(tr('Änderungsprotokoll'));
     logState = { rows: [], q: '', timer: null, done: false };
     $('#view').innerHTML = `<div class="page-head"><div class="titles"><h1>${tr('Änderungsprotokoll')}</h1><p class="desc">${tr('Wer hat wann was geändert.')}</p></div></div>
-      <div class="card"><div class="card-head"><input class="input" style="max-width:320px;height:32px" data-act="log-filter" placeholder="${tr('Filtern nach Text oder Benutzer…')}"></div>
+      <div class="card"><div class="card-head"><input class="input" style="max-width:320px;height:32px" data-act="log-filter" aria-label="${tr('Filter')}" placeholder="${tr('Filtern nach Text oder Benutzer…')}"></div>
       <div class="table-wrap" id="log-table"></div><div class="card-body" id="log-more" style="text-align:center"></div></div>`;
     await loadLog(false);
   }
 
   async function loadLog(more) {
     const before = more && logState.rows.length ? logState.rows[logState.rows.length - 1].id : '';
-    const rows = await api('GET', `api/log?limit=100&q=${encodeURIComponent(logState.q)}${before ? `&before=${before}` : ''}`);
+    const { q } = logState;
+    const rows = await pageGet(`api/log?limit=100&q=${encodeURIComponent(logState.q)}${before ? `&before=${before}` : ''}`);
+    if (q !== logState.q) return; // typed on in the meantime
     logState.rows = more ? logState.rows.concat(rows) : rows;
     const lbl = { create: tr('Angelegt'), update: tr('Geändert'), delete: tr('Gelöscht'), scan: 'Scan', import: 'Import', restore: tr('Wiederherstellung') };
     $('#log-table').innerHTML = logState.rows.length ? `<table class="t"><thead><tr><th>${tr('Zeitpunkt')}</th><th>${tr('Benutzer')}</th><th>${tr('Aktion')}</th><th>Details</th></tr></thead><tbody>
@@ -1208,27 +1271,27 @@
     const tabs = [isAdmin() && ['users', tr('Benutzer|plural')], ['sections', tr('Bereiche')], isAdmin() && ['backup', tr('Backup & Wiederherstellung')]].filter(Boolean);
     let body = '';
     if (tab === 'users') {
-      adminUsers = await api('GET', 'api/users');
+      adminUsers = await pageGet('api/users');
       body = `<div class="card"><div class="card-head"><h2>${icon('users')} ${tr('Benutzer|plural')}</h2><span class="spacer"></span><button class="btn primary sm" data-act="user-add">${icon('plus')} ${tr('Benutzer')}</button></div>
         <div class="table-wrap"><table class="t"><thead><tr><th>${tr('Benutzername')}</th><th>${tr('Rolle')}</th><th>${tr('Letzter Login')}</th><th>${tr('Angelegt')}</th><th></th></tr></thead><tbody>
         ${adminUsers.map((u) => `<tr><td><b style="font-weight:600">${esc(u.username)}</b>${u.id === state.user.id ? ` <span class="badge outline">${tr('du')}</span>` : ''}</td>
           <td><span class="badge ${u.role === 'admin' ? 'accent' : ''}">${esc(roleLabels()[u.role] || u.role)}</span></td>
           <td class="muted">${u.last_login ? ago(u.last_login) : tr('nie')}</td><td class="muted">${esc(fmtDate(u.created_at))}</td>
-          <td class="actions-col"><div class="row-actions"><button class="btn ghost icon sm" data-act="user-edit" data-id="${u.id}">${icon('edit')}</button>
-          ${u.id !== state.user.id ? `<button class="btn ghost icon sm danger" data-act="user-del" data-id="${u.id}">${icon('trash')}</button>` : ''}</div></td></tr>`).join('')}
+          <td class="actions-col"><div class="row-actions"><button class="btn ghost icon sm" data-act="user-edit" data-id="${u.id}" title="${tr('Bearbeiten')}">${icon('edit')}</button>
+          ${u.id !== state.user.id ? `<button class="btn ghost icon sm danger" data-act="user-del" data-id="${u.id}" title="${tr('Löschen')}">${icon('trash')}</button>` : ''}</div></td></tr>`).join('')}
         </tbody></table></div>
         <div class="card-body faint" style="font-size:12.5px;border-top:1px solid var(--border)"><b>${tr('Rollen:')}</b> ${tr('Administrator – alles inkl. Benutzer &amp; Backups · Bearbeiter – Netze, Adressen, VLANs pflegen · Nur lesen – ansehen &amp; exportieren.')}</div></div>`;
     } else if (tab === 'sections') {
-      state.sections = await api('GET', 'api/sections');
+      state.sections = await pageGet('api/sections');
       body = `<div class="card"><div class="card-head"><h2>${icon('folder')} ${tr('Bereiche')}</h2><span class="muted" style="font-size:13px">${tr('Gruppieren Subnetze, z. B. nach Standort oder Zweck. Gleiche Netze dürfen in verschiedenen Bereichen vorkommen.')}</span><span class="spacer"></span>
         <button class="btn primary sm" data-act="sec-add">${icon('plus')} ${tr('Bereich')}</button></div>
         <div class="table-wrap"><table class="t"><thead><tr><th>Name</th><th>${tr('Beschreibung')}</th><th>${tr('Sortierung')}</th><th>${tr('Subnetze')}</th><th></th></tr></thead><tbody>
         ${state.sections.map((s) => `<tr><td><b style="font-weight:600">${esc(s.name)}</b></td><td class="muted">${esc(s.description)}</td><td>${s.sort}</td><td>${s.subnet_count}</td>
-          <td class="actions-col"><div class="row-actions"><button class="btn ghost icon sm" data-act="sec-edit" data-id="${s.id}">${icon('edit')}</button>
-          <button class="btn ghost icon sm danger" data-act="sec-del" data-id="${s.id}">${icon('trash')}</button></div></td></tr>`).join('')}
+          <td class="actions-col"><div class="row-actions"><button class="btn ghost icon sm" data-act="sec-edit" data-id="${s.id}" title="${tr('Bearbeiten')}">${icon('edit')}</button>
+          <button class="btn ghost icon sm danger" data-act="sec-del" data-id="${s.id}" title="${tr('Löschen')}">${icon('trash')}</button></div></td></tr>`).join('')}
         </tbody></table></div></div>`;
     } else if (tab === 'backup') {
-      const b = await api('GET', 'api/backup/list');
+      const b = await pageGet('api/backup/list');
       body = `<div class="dash-grid">
         <div>
           <div class="card"><div class="card-head"><h2>${icon('download')} ${tr('Herunterladen')}</h2></div><div class="card-body" style="display:grid;gap:8px">
@@ -1245,8 +1308,8 @@
           </div></div>
         </div>
         <div class="card"><div class="card-head"><h2>${icon('clock')} ${tr('Automatische Sicherungen')}</h2></div><div class="card-body">
-          <p style="margin-top:0" class="muted">${tr('Täglich wird eine Kopie der Datenbank auf dem Server abgelegt (die letzten {n} werden behalten):', { n: b.keep })}<br><span class="mono" style="font-size:12px">${esc(b.dir)}</span></p>
-          ${b.files.length ? `<table class="t"><thead><tr><th>${tr('Datei')}</th><th>${tr('Größe')}</th><th>${tr('Zeit')}</th></tr></thead><tbody>${b.files.slice(0, 30).map((f) => `<tr><td class="mono">${esc(f.name)}</td><td class="muted">${(f.size / 1024).toFixed(0)} KB</td><td class="muted">${esc(fmtDate(f.mtime))}</td></tr>`).join('')}</tbody></table>` : `<p class="faint">${tr('Noch keine Sicherungen.')}</p>`}
+          <p style="margin-top:0" class="muted">${b.keep ? tr('Täglich wird eine Kopie der Datenbank auf dem Server abgelegt (die letzten {n} werden behalten):', { n: b.keep }) : tr('Die tägliche Sicherung ist abgeschaltet (IPAM_BACKUP_KEEP=0). Ordner:')}<br><span class="mono" style="font-size:12px">${esc(b.dir)}</span></p>
+          ${b.files.length ? `<div class="table-wrap"><table class="t"><thead><tr><th>${tr('Datei')}</th><th>${tr('Größe')}</th><th>${tr('Zeit')}</th><th></th></tr></thead><tbody>${b.files.slice(0, 30).map((f) => `<tr><td class="mono">${esc(f.name)}</td><td class="muted">${(f.size / 1024).toFixed(0)} KB</td><td class="muted">${esc(fmtDate(f.mtime))}</td><td class="actions-col"><button class="btn sm" data-act="restore-copy" data-f="${esc(f.name)}">${tr('Einspielen…')}</button></td></tr>`).join('')}</tbody></table></div>` : `<p class="faint">${tr('Noch keine Sicherungen.')}</p>`}
           <p class="faint" style="font-size:12.5px">${tr('Notfallzugang ohne Weboberfläche:')}<br><span class="mono">python app.py reset-password &lt;${tr('benutzer')}&gt;</span></p>
         </div></div></div>`;
     }
@@ -1260,8 +1323,11 @@
     if (!file) return;
     let data;
     try { data = JSON.parse(await readFileText(file)); } catch { toast(tr('Datei ist kein gültiges JSON'), 'err'); return; }
-    const n = tr('{subnets} Subnetze, {addresses} Adressen, Stand {ts}', { subnets: (data.subnets || []).length, addresses: (data.addresses || []).length, ts: esc(data.created ? fmtDate(data.created) : '?') });
-    if (!(await confirmBox({ title: tr('Backup wiederherstellen?'), text: `${tr('Alle aktuellen Netzdaten werden durch die Sicherung ersetzt:')}<br><b>${n}</b>`, ok: tr('Wiederherstellen') }))) return;
+    restore(data, tr('{subnets} Subnetze, {addresses} Adressen, Stand {ts}', { subnets: (data.subnets || []).length, addresses: (data.addresses || []).length, ts: esc(data.created ? fmtDate(data.created) : '?') }));
+  }
+
+  async function restore(data, what) {
+    if (!(await confirmBox({ title: tr('Backup wiederherstellen?'), text: `${tr('Alle aktuellen Netzdaten werden durch die Sicherung ersetzt:')}<br><b>${what}</b>`, ok: tr('Wiederherstellen') }))) return;
     try { await api('POST', 'api/backup/restore', data); toast(tr('Wiederherstellung abgeschlossen')); cur = null; await refreshMeta(); viewAdmin('backup'); } catch (e) { toast(e.message, 'err'); }
   }
 
@@ -1291,7 +1357,7 @@
         if (u) await api('PUT', `api/users/${u.id}`, { role: f.role, password: f.password || undefined });
         else await api('POST', 'api/users', f);
         toast(tr('Benutzer gespeichert'));
-        viewAdmin('users');
+        if (u && u.id === state.user.id) await boot(); else viewAdmin('users'); // own role or password: new session
       },
     });
   }
@@ -1325,6 +1391,7 @@
         if (v.length < 2) { hideSearch(); return; }
         try {
           const r = await api('GET', `api/search?q=${encodeURIComponent(v)}`);
+          if (q.value.trim() !== v) return; // typed on in the meantime
           const items = [];
           if (r.addresses.length) {
             items.push(`<h6>${tr('Adressen')}</h6>`);
@@ -1353,21 +1420,22 @@
         links.forEach((l, i) => l.classList.toggle('sel', i === searchSel));
       } else if (e.key === 'Enter') {
         const l = links[Math.max(0, searchSel)];
-        if (l) { location.hash = l.getAttribute('href'); hideSearch(); q.value = ''; q.blur(); }
+        if (l) l.click();
       } else if (e.key === 'Escape') { hideSearch(); q.blur(); }
     });
-    res.addEventListener('click', (e) => { if (e.target.closest('a')) { hideSearch(); q.value = ''; q.blur(); } });
+    res.addEventListener('click', (e) => {
+      const l = e.target.closest('a');
+      if (!l) return;
+      hideSearch(); q.value = ''; q.blur();
+      if (l.getAttribute('href') === location.hash) route(); // same hit again: no hashchange
+    });
   }
 
   // ================================================================== Keyboard shortcuts
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      const mods = $$('.modal-backdrop');
-      if (mods.length) { mods[mods.length - 1].querySelector('[data-close]').click(); return; }
-      closeMenus();
-    }
+    if (e.key === 'Escape') { closeMenus(); $('#shell')?.classList.remove('nav-open'); }
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
-    if (typing || e.ctrlKey || e.metaKey || e.altKey || $('.modal-backdrop')) return;
+    if (typing || e.ctrlKey || e.metaKey || e.altKey || $('dialog[open]')) return;
     if (e.key === '/' && $('#q')) { e.preventDefault(); $('#q').focus(); }
     if ((e.key === 'n' || e.key === '+') && cur && canEdit() && location.hash.startsWith('#/subnet/')) { e.preventDefault(); addressModal({}); }
   });

@@ -78,6 +78,30 @@ class Together(Safety):
             with self.subTest(url):
                 self.assertEqual(self.at_once(name, *[lambda: self.user.call("POST", url, data)] * 2), codes)
 
+    def test_a_slow_upload_does_not_stop_others(self):
+        free = []
+
+        class Slow:  # not a BytesIO, Flask would read past read()
+            def __init__(self, data):
+                self.data = io.BytesIO(data)
+
+            def read(self, *a):
+                con = ipam.sqlite3.connect(ipam.DB_PATH, timeout=0)
+                with contextlib.suppress(ipam.sqlite3.OperationalError):
+                    con.execute("BEGIN IMMEDIATE")
+                    free.append(True)
+                con.close()
+                return self.data.read(*a)
+
+        new = ipam.app.test_client()
+        token = new.get("/api/session").get_json()["csrf"]
+        for c, csrf, url in ((self.user.c, self.user.csrf, "/api/vlans"), (new, token, "/api/setup")):
+            free.clear()
+            data = b'{"number": 5, "name": "x"}'
+            c.post(url, content_type="application/json", headers={"X-CSRF-Token": csrf},
+                   environ_overrides={"CONTENT_LENGTH": str(len(data)), "wsgi.input": Slow(data)})
+            self.assertTrue(free, url)
+
     def test_stale_edit_and_delete_are_refused(self):
         with mock.patch.object(ipam, "now", side_effect=(f"2026-01-01T00:00:{n:02}+00:00" for n in range(60))):
             sid = self.subnet()
@@ -131,6 +155,12 @@ class Nets(Safety):
         self.assertEqual(self.ok("GET", f"/api/subnets/{big}/next-free")["ip"], "192.0.2.6")
         self.address(big, "192.0.2.127")
         self.fails("192.0.2.127", "POST", "/api/subnets", {"cidr": "192.0.2.0/25", "section_id": 1})
+
+    def test_parent_of_a_net_without_broadcast(self):
+        small = self.subnet("192.0.2.0/31")
+        self.address(small, "192.0.2.0")
+        self.subnet()  # .0 stays in the /31, where it is a normal address
+        self.assertEqual(self.ips(small)["192.0.2.0"]["subnet_id"], small)
 
     def test_small_ipv6_nets(self):
         for cidr, first, last in (("2001:db8:1::/127", "2001:db8:1::", "2001:db8:1::1"),
@@ -263,12 +293,13 @@ class Backup(Safety):
 
     def test_old_copies_are_removed(self):
         with mock.patch.object(ipam, "BACKUP_KEEP", 2):
+            for name in ("manual-20260101-120000.db", "ipam-2025-11-01-vor-umbau.db"):  # made by hand
+                ipam.make_backup(force_name=name)
             for kind in ("ipam-2026-01-0{}.db", "pre-restore-2026010{}-120000.db"):
                 for n in range(1, 5):
                     ipam.make_backup(force_name=kind.format(n), auto=kind.startswith("ipam"))
-            ipam.make_backup(force_name="manual-20260101-120000.db")
         self.assertEqual(sorted(os.listdir(ipam.BACKUP_DIR)), [
-            "ipam-2026-01-03.db", "ipam-2026-01-04.db", "manual-20260101-120000.db",
+            "ipam-2025-11-01-vor-umbau.db", "ipam-2026-01-03.db", "ipam-2026-01-04.db", "manual-20260101-120000.db",
             "pre-restore-20260103-120000.db", "pre-restore-20260104-120000.db"])
 
     def test_files_are_private(self):
@@ -276,10 +307,18 @@ class Backup(Safety):
         for f in (path, ipam.DB_PATH):
             self.assertEqual(stat.S_IMODE(os.stat(f).st_mode), 0o600)
 
+    def test_start_where_permissions_cannot_be_changed(self):
+        with mock.patch.object(ipam.os, "chmod", side_effect=PermissionError):
+            ipam.init_db()
+
 
 class Scan(Safety):
     def scan(self, sid, codes, status=200):
-        run = lambda cmd, **kw: mock.Mock(returncode=codes.get(cmd[-1], codes.get("*", 1)))
+        def run(cmd, **kw):
+            code = codes.get(cmd[-1], codes.get("*", 1))
+            if isinstance(code, Exception):
+                raise code
+            return mock.Mock(returncode=code)
         with mock.patch.object(ipam.subprocess, "run", run), mock.patch.object(ipam.shutil, "which", lambda n: n):
             r = self.user.call("POST", f"/api/subnets/{sid}/scan", {})
         self.assertEqual(r.status_code, status, r.get_data(as_text=True))
@@ -294,6 +333,7 @@ class Scan(Safety):
         sid = self.subnet("192.0.2.0/29")
         self.assertEqual(self.scan(sid, {"192.0.2.1": 0})["alive"], 1)
         self.scan(sid, {"*": 2}, 502)
+        self.scan(sid, {"*": PermissionError()}, 502)  # ping may not even be started
         self.assertEqual([x["ip"] for x in self.ok("GET", f"/api/subnets/{sid}")["scan"]["alive"]], ["192.0.2.1"])
 
     def test_results_do_not_outlive_the_address(self):
@@ -323,6 +363,7 @@ class Output(Safety):
     @unittest.skipUnless(ipam.HAVE_XLSX, "openpyxl is not installed")
     def test_xlsx_takes_any_text(self):
         sid = self.subnet(name="=1+1")
+        self.subnet("198.51.100.0/24", name="B\x0b2")
         self.ok("POST", "/api/addresses", {"subnet_id": sid, "ip": "192.0.2.10", "hostname": "=HYPERLINK(1)", "note": "a\x0bb"})
         r = self.user.call("GET", "/api/export/all?format=xlsx")
         self.assertEqual(r.status_code, 200)
@@ -358,7 +399,8 @@ class Proxy(Safety):
             return [c.post("/api/login", json={"username": "x", "password": "y"}, environ_overrides=env,
                            headers={"X-CSRF-Token": token, "X-Forwarded-For": f"203.0.113.{n}"}).status_code for n in range(12)]
         self.assertEqual(tries("198.51.100.7"), [401] * 10 + [429] * 2)
-        self.assertEqual(tries("127.0.0.1"), [401] * 12)
+        for addr in ("127.0.0.1", "::ffff:127.0.0.1", ""):  # "" = unix socket
+            self.assertEqual(tries(addr), [401] * 12, addr)
 
     def test_a_number_that_was_set_still_counts(self):
         code = ("import app\n@app.app.get('/wer')\ndef wer(): return app.request.remote_addr\n"
