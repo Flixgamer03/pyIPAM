@@ -4,16 +4,22 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>IPAM</title>
-  <link rel="icon" href="static/favicon.svg" type="image/svg+xml">
+  <title>pyIPAM</title>
+  <link rel="icon" href="static/favicon.svg?v=__VERSION__" type="image/svg+xml">
   <script src="static/theme.js?v=__VERSION__"></script>
   <link rel="stylesheet" href="static/style.css?v=__VERSION__">
+  <link rel="stylesheet" href="static/glass.css?v=__VERSION__">
 </head>
 <body>
   <div id="app"><div class="boot"><div class="spinner"></div></div></div>
   <div id="modal-root"></div>
-  <div id="toasts"></div>
-  <div id="tooltip" class="tooltip" hidden></div>
+  <div id="toasts" popover="manual" role="status"></div>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <filter id="glass-edge" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
+      <feImage href="static/lens.svg?v=__VERSION__" preserveAspectRatio="none" result="lens"/>
+      <feDisplacementMap in="SourceGraphic" in2="lens" xChannelSelector="R" yChannelSelector="G" scale="28"/>
+    </filter>
+  </svg>
   <script src="static/app.js?v=__VERSION__"></script>
 </body>
 </html>

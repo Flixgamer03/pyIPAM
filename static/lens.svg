@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320" preserveAspectRatio="none">
+  <!-- Red and green are independent sampling offsets. Neutral in the centre,
+       steeply curving inwards at the lip, in both axes at the corners. -->
+  <linearGradient id="x">
+    <stop stop-color="#ff0000"/>
+    <stop offset=".012" stop-color="#a80000"/>
+    <stop offset=".045" stop-color="#800000"/>
+    <stop offset=".955" stop-color="#800000"/>
+    <stop offset=".988" stop-color="#580000"/>
+    <stop offset="1" stop-color="#000"/>
+  </linearGradient>
+  <linearGradient id="y" x2="0" y2="1">
+    <stop stop-color="#00ff00"/>
+    <stop offset=".012" stop-color="#00a800"/>
+    <stop offset=".045" stop-color="#008000"/>
+    <stop offset=".955" stop-color="#008000"/>
+    <stop offset=".988" stop-color="#005800"/>
+    <stop offset="1" stop-color="#000"/>
+  </linearGradient>
+  <path fill="url(#x)" d="M0 0H320V320H0Z"/>
+  <path fill="url(#y)" style="mix-blend-mode:screen" d="M0 0H320V320H0Z"/>
+</svg>

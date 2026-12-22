@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 560" fill="none">
+  <defs>
+    <linearGradient id="rubber" x2="0" y2="1">
+      <stop stop-color="#b67708"/><stop offset=".04" stop-color="#ffbf13"/><stop offset=".22" stop-color="#ffdf68"/>
+      <stop offset=".45" stop-color="#ffca26"/><stop offset=".78" stop-color="#f0a409"/><stop offset=".97" stop-color="#ac6406"/><stop offset="1" stop-color="#d38c09"/>
+    </linearGradient>
+    <linearGradient id="shell" x2="0" y2="1">
+      <stop stop-color="#fbffff"/><stop offset=".05" stop-color="#b0b9bb"/><stop offset=".15" stop-color="#ecf1f0"/>
+      <stop offset=".67" stop-color="#a8b1b1"/><stop offset=".83" stop-color="#747b7c"/><stop offset=".9" stop-color="#bfc6c6"/><stop offset="1" stop-color="#6c7576"/>
+    </linearGradient>
+    <linearGradient id="gold">
+      <stop stop-color="#7d5019"/><stop offset=".15" stop-color="#fff5a9"/><stop offset=".33" stop-color="#cf9133"/>
+      <stop offset=".7" stop-color="#ffe392"/><stop offset="1" stop-color="#855318"/>
+    </linearGradient>
+    <pattern id="contacts" width="60" height="12" patternUnits="userSpaceOnUse">
+      <path fill="#44494a" d="M0 0h60v11H0z"/>
+      <rect x="3" y="1" width="52" height="8" rx="2" fill="url(#gold)"/>
+      <path stroke="#fff9d8" d="M5 2h48"/>
+    </pattern>
+    <pattern id="grooves" width="22" height="200" patternUnits="userSpaceOnUse">
+      <rect width="14" height="200" rx="5" fill="#6a3900" opacity=".36"/>
+      <path stroke="#ffdf67" stroke-width="2" d="M16 0v200"/>
+    </pattern>
+    <filter id="shadow" x="-40%" y="-50%" width="180%" height="220%"><feGaussianBlur in="SourceAlpha" stdDeviation="13"/></filter>
+    <path id="cable" d="M360 0h106c245 0 175 248 353 248h240"/>
+    <g id="plug" transform="translate(78 274) rotate(-32)">
+      <path d="M-1 -57h150v131H-1z" fill="#515859"/>
+      <path d="M0 70l34 19h41l99 60 41-11L84 59Z" fill="url(#shell)" stroke="#757e7e" stroke-width="3"/>
+      <path d="M66 79l105 64 29-8-111-59" stroke="#e1e9e9" stroke-width="3"/>
+      <rect x="1" y="-75" width="197" height="148" rx="9" fill="url(#shell)" stroke="#747e7e" stroke-width="2"/>
+      <rect x="9" y="-62" width="138" height="122" rx="4" fill="#434a4b"/>
+      <g stroke-width="10" stroke-linecap="round">
+        <path stroke="#edede0" d="M50-47h45l49 32M50-19h32l64 12M50 10h34l65 5M50 39h43l50-14"/>
+        <path stroke="#e48a44" d="M50-33h47l49 24"/><path stroke="#469d85" d="M50-5h98"/>
+        <path stroke="#75a8bd" d="M50 24h43l51-15"/><path stroke="#aa7d59" d="M50 51h45l48-17"/>
+      </g>
+      <rect x="7" y="-48" width="60" height="96" fill="url(#contacts)"/>
+      <path d="M2-68h135v130H2z" stroke="#fff" stroke-width="5" opacity=".6"/>
+      <path d="M66-59h59V55H66z" fill="url(#shell)" opacity=".37"/>
+      <path d="M74-56v99m7-99v99" stroke="#fff" stroke-width="3" opacity=".6"/>
+      <rect x="134" y="-82" width="112" height="164" rx="12" fill="url(#rubber)"/>
+      <rect x="145" y="-68" width="85" height="132" rx="6" stroke="#9e6402" stroke-width="3" opacity=".45"/>
+      <path d="M150-63h75v120" stroke="#fff1a7" stroke-width="2"/>
+      <path d="M162-27h51v54h-8v10h-35V27h-8z" fill="#ad7000" opacity=".48"/>
+      <path stroke="#ffcd38" stroke-width="5" d="M172-28v15m10-15v15m10-15v15m10-15v15"/>
+      <path id="boot" d="M239-65l133 32v66L239 65z" fill="url(#rubber)"/>
+      <path d="M244-57l111 26v61L244 57Z" fill="url(#grooves)"/>
+      <rect x="363" y="-35" width="16" height="70" rx="5" fill="url(#rubber)"/>
+    </g>
+    <g id="lead" transform="translate(78 274) rotate(-32)">
+      <use href="#cable" stroke="#b1740b" stroke-width="62"/>
+      <use href="#cable" stroke="#f4aa0b" stroke-width="58" y="-2"/>
+      <use href="#cable" stroke="#ffca27" stroke-width="46" y="-6"/>
+      <use href="#cable" stroke="#ffdb58" stroke-width="26" y="-13"/>
+      <use href="#cable" stroke="#ffe88a" stroke-width="8" y="-16"/>
+    </g>
+  </defs>
+  <g transform="translate(0 74)">
+    <g filter="url(#shadow)" opacity=".26" transform="translate(3 23)">
+      <use href="#lead"/><use href="#plug"/>
+    </g>
+    <use href="#lead"/><use href="#plug"/>
+  </g>
+</svg>
