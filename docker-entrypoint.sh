@@ -37,6 +37,14 @@ if [ "$TLS_MODE" = "self-signed" ] && { [ ! -f "$CERT" ] || [ ! -f "$KEY" ]; }; 
     chmod 600 "$KEY"
 fi
 
+if [ "$TLS_MODE" != "off" ]; then
+    # one file without the other would silently mean HTTP
+    if { [ -f "$CERT" ] && [ ! -f "$KEY" ]; } || { [ ! -f "$CERT" ] && [ -f "$KEY" ]; }; then
+        echo "pyIPAM: HTTPS needs both $CERT and $KEY, but one of them is missing (IPAM_TLS=off starts with HTTP)" >&2
+        exit 1
+    fi
+fi
+
 set -- gunicorn --chdir /app -w "${IPAM_WORKERS:-2}" --threads 4 --preload --timeout 90 \
     -b "0.0.0.0:$PORT" --access-logfile -
 

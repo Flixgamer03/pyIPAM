@@ -136,6 +136,21 @@ Other commands: `create-user <name> --role admin|editor|viewer`, `list-users`, `
 - **Manual:** *Export* menu (Excel, CSV) or *Verwaltung → Backup* (JSON, SQLite file). JSON backups can be restored in the UI.
 - These backups live on the same server – copy `data/backups/` or an Excel export somewhere else regularly.
 
+### Restore
+
+- **In the UI:** *Verwaltung → Backup* restores a JSON backup. Sections, networks, addresses, IP ranges and VLANs are replaced, user accounts and the change log stay. A copy of the current state is saved first (`pre-restore-…`).
+- **By hand,** if the UI no longer starts. This brings back the user accounts of that day as well:
+
+```bash
+cd /opt/pyipam
+sudo systemctl stop pyipam                                  # Docker: docker compose stop
+old=data/before-$(date +%F-%H%M%S)                           # keep the current state
+sudo mkdir "$old" && sudo mv data/ipam.db* "$old/"
+sudo cp data/backups/<copy>.db data/ipam.db
+sudo chown pyipam:pyipam data/ipam.db                       # Docker: chown 1000:1000
+sudo systemctl start pyipam                                 # Docker: docker compose start
+```
+
 ## Configuration
 
 Set via environment variables (in the service file or `docker-compose.yml`):
@@ -146,7 +161,7 @@ Set via environment variables (in the service file or `docker-compose.yml`):
 | `IPAM_BACKUP_KEEP` | `14` | Number of daily backups to keep (`0` = off) |
 | `IPAM_SESSION_HOURS` | `12` | Login session lifetime |
 | `IPAM_COOKIE_SECURE` | `auto` | `auto` sets the secure cookie flag when served via HTTPS |
-| `IPAM_TRUSTED_PROXIES` | `1` (Docker: `0`) | Number of reverse proxies in front (for the real client IP) |
+| `IPAM_TRUSTED_PROXIES` | not set (Docker: `0`) | Number of reverse proxies in front (for the real client IP). Not set: one proxy, but only if it runs on the same machine. `0` = none |
 | `IPAM_TLS` | `auto` | Docker only: `auto` = HTTPS if `data/tls/cert.pem` + `key.pem` exist, `self-signed` = create them, `off` = HTTP |
 | `IPAM_TLS_HOSTNAME` | `pyipam` | Docker only: hostname for the self-signed certificate |
 | `IPAM_PORT` | `8080` | Docker only: port inside the container |

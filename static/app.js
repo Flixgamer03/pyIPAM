@@ -808,7 +808,7 @@
         if (!ed) return true;
         const payload = { subnet_id: s.id, ip: f.ip, hostname: f.hostname, status: f.status, description: f.description, mac: f.mac, device_type: f.device_type, owner: f.owner, note: f.note };
         if (isNew) await api('POST', 'api/addresses', payload);
-        else await api('PUT', `api/addresses/${a.id}`, payload);
+        else await api('PUT', `api/addresses/${a.id}`, { ...payload, updated_at: a.updated_at });
         toast(tr('{v} gespeichert', { v: `${f.ip}${f.hostname ? ` (${f.hostname})` : ''}` }));
         await reloadSubnet();
         if (isNew && f.again) {
@@ -860,7 +860,7 @@
   async function deleteAddress(a) {
     if (!(await confirmBox({ title: tr('Adresse löschen?'), text: tr('{v} wird entfernt.', { v: `<span class="mono">${esc(a.ip)}</span>${a.hostname ? ` (${esc(a.hostname)})` : ''}` }) }))) return;
     try {
-      await api('DELETE', `api/addresses/${a.id}`);
+      await api('DELETE', `api/addresses/${a.id}`, { updated_at: a.updated_at });
       toast(tr('{v} gelöscht', { v: a.ip }));
       reloadSubnet();
     } catch (e) { toast(e.message, 'err'); }
@@ -959,7 +959,7 @@
         const payload = { ...f, section_id: Number(f.section_id), vlan_id: f.vlan_id ? Number(f.vlan_id) : null };
         let id = sub && sub.id;
         if (isNew) id = (await api('POST', 'api/subnets', payload)).id;
-        else await api('PUT', `api/subnets/${sub.id}`, payload);
+        else await api('PUT', `api/subnets/${sub.id}`, { ...payload, updated_at: sub.updated_at });
         toast(isNew ? tr('Subnetz angelegt') : tr('Subnetz gespeichert'));
         await refreshMeta();
         if (location.hash === `#/subnet/${id}`) reloadSubnet(); else location.hash = `#/subnet/${id}`;
@@ -977,7 +977,7 @@
       : tr('Das Netz enthält keine eigenen Adressen.')}${cur.d.ranges.length ? `<br>${tr('Die IP-Bereiche des Netzes ({n}) werden mit gelöscht.', { n: cur.d.ranges.length })}` : ''}`;
     if (!(await confirmBox({ title: tr('Subnetz löschen?'), text }))) return;
     try {
-      await api('DELETE', `api/subnets/${s.id}`);
+      await api('DELETE', `api/subnets/${s.id}`, { updated_at: s.updated_at });
       toast(tr('Subnetz gelöscht'));
       cur = null;
       await refreshMeta();

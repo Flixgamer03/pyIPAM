@@ -7,7 +7,7 @@ Development:   python app.py run
 Production:    gunicorn -w 2 --threads 4 --preload -b 127.0.0.1:8088 app:app
 """
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 
 import argparse
 import bisect
@@ -38,6 +38,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 try:
     import openpyxl
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
     from openpyxl.worksheet.table import Table, TableStyleInfo
@@ -62,10 +63,11 @@ if __name__ == "__main__" and hasattr(os, "geteuid") and os.geteuid() == 0 and o
         os.setgroups([])
         os.setgid(_st.st_gid)
         os.setuid(_st.st_uid)
+os.umask(0o077)  # database, backups and key are nobody else's business
 BACKUP_KEEP = int(os.environ.get("IPAM_BACKUP_KEEP", "14"))
 SESSION_HOURS = int(os.environ.get("IPAM_SESSION_HOURS", "12"))
 COOKIE_SECURE = os.environ.get("IPAM_COOKIE_SECURE", "auto").lower()  # auto | true | false
-TRUSTED_PROXIES = int(os.environ.get("IPAM_TRUSTED_PROXIES", "1"))
+TRUSTED_PROXIES = os.environ.get("IPAM_TRUSTED_PROXIES")  # not set: only a proxy on this machine
 
 MAP_MAX = 4096   # host map up to /20 (IPv4)
 SCAN_MAX = 1024  # ping scan up to /22 (IPv4)
@@ -168,12 +170,14 @@ def connect():
     con = sqlite3.connect(DB_PATH, timeout=15)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys=ON")
+    con.create_function("fold", 1, str.casefold, deterministic=True)  # LIKE ignores case for A-Z only
     return con
 
 
 def init_db():
     os.makedirs(DATA_DIR, exist_ok=True)
     con = connect()
+    os.chmod(DB_PATH, 0o600)  # contains the password hashes
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript(SCHEMA)
     if not con.execute("SELECT 1 FROM sections LIMIT 1").fetchone():
@@ -204,6 +208,10 @@ def load_secret():
         return f.read().strip()
 
 
+def backup_files():
+    return sorted((f for f in os.listdir(BACKUP_DIR) if f.endswith(".db")), reverse=True) if os.path.isdir(BACKUP_DIR) else []
+
+
 def make_backup(force_name=None, auto=False):
     """Online SQLite backup into data/backups. Returns the file path."""
     os.makedirs(BACKUP_DIR, exist_ok=True)
@@ -218,9 +226,9 @@ def make_backup(force_name=None, auto=False):
     out.close()
     src.close()
     os.replace(tmp, dst)
-    if auto and BACKUP_KEEP > 0:
-        files = sorted(f for f in os.listdir(BACKUP_DIR) if re.match(r"^ipam-\d{4}-\d{2}-\d{2}\.db$", f))
-        for old in files[:-BACKUP_KEEP]:
+    kind = "ipam-2" if auto else "pre-restore-"
+    if BACKUP_KEEP > 0 and name.startswith(kind):
+        for old in [f for f in backup_files() if f.startswith(kind)][BACKUP_KEEP:]:
             try:
                 os.remove(os.path.join(BACKUP_DIR, old))
             except OSError:
@@ -250,11 +258,14 @@ app.config.update(
     SESSION_COOKIE_SAMESITE="Lax",
     PERMANENT_SESSION_LIFETIME=datetime.timedelta(hours=SESSION_HOURS),
     MAX_CONTENT_LENGTH=20 * 1024 * 1024,
-    JSON_SORT_KEYS=False,
 )
-if TRUSTED_PROXIES > 0:
-    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=TRUSTED_PROXIES, x_proto=TRUSTED_PROXIES,
-                            x_host=TRUSTED_PROXIES, x_prefix=TRUSTED_PROXIES)
+app.json.sort_keys = False
+_hops = int(TRUSTED_PROXIES or 1)
+if _hops > 0:
+    _direct = app.wsgi_app
+    _proxied = ProxyFix(_direct, x_for=_hops, x_proto=_hops, x_host=_hops, x_prefix=_hops)
+    app.wsgi_app = lambda env, start: (
+        _proxied if TRUSTED_PROXIES or env.get("REMOTE_ADDR") in ("127.0.0.1", "::1") else _direct)(env, start)
 
 init_db()
 app.secret_key = load_secret()
@@ -363,6 +374,8 @@ def int_or_none(v):
 
 def parse_ip(v):
     try:
+        if "%" in str(v):  # zone ids like fe80::1%eth0
+            raise ValueError
         return ipaddress.ip_address(str(v or "").strip())
     except ValueError:
         raise ApiError(f"„{v}“ ist keine gültige IP-Adresse")
@@ -428,7 +441,7 @@ def public_user(u):
     return {k: u[k] for k in ("id", "username", "role", "created_at", "last_login")}
 
 
-def require(role="viewer"):
+def require(role="viewer", lock=True):
     def deco(fn):
         @wraps(fn)
         def wrapper(*a, **kw):
@@ -437,6 +450,8 @@ def require(role="viewer"):
                 raise ApiError("Nicht angemeldet", 401)
             if ROLES.get(u["role"], 0) < ROLES[role]:
                 raise ApiError("Dafür fehlt dir die Berechtigung", 403)
+            if lock and request.method not in ("GET", "HEAD", "OPTIONS"):
+                db().execute("BEGIN IMMEDIATE")  # checks and writes belong together, other writers wait
             return fn(*a, **kw)
         return wrapper
     return deco
@@ -447,6 +462,13 @@ def check_password_policy(pw):
         raise ApiError("Passwort muss mindestens 8 Zeichen lang sein")
     if len(pw) > 256:
         raise ApiError("Passwort ist zu lang")
+
+
+def add_user(con, username, pw, role):
+    # Random start: SQLite gives the id of a deleted user to the next one, old cookies must not fit the new account
+    return con.execute(
+        "INSERT INTO users(username, password_hash, role, session_version, created_at) VALUES(?,?,?,?,?)",
+        (username, generate_password_hash(pw), role, secrets.randbits(31), now())).lastrowid
 
 
 @app.get("/api/session")
@@ -480,6 +502,7 @@ def _start_session(row):
 @app.post("/api/setup")
 def api_setup():
     con = db()
+    con.execute("BEGIN IMMEDIATE")
     if con.execute("SELECT COUNT(*) FROM users").fetchone()[0] > 0:
         raise ApiError("Einrichtung wurde bereits abgeschlossen", 409)
     d = body()
@@ -488,11 +511,9 @@ def api_setup():
     if not USERNAME_RE.match(username):
         raise ApiError("Benutzername: 2–64 Zeichen, erlaubt sind A–Z, 0–9 und . _ @ -")
     check_password_policy(pw)
-    con.execute(
-        "INSERT INTO users(username, password_hash, role, created_at, last_login) VALUES(?,?,?,?,?)",
-        (username, generate_password_hash(pw), "admin", now(), now()),
-    )
-    row = con.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+    uid = add_user(con, username, pw, "admin")
+    con.execute("UPDATE users SET last_login=? WHERE id=?", (now(), uid))
+    row = con.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
     _start_session(row)
     log("create", "user", row["id"], f"Erster Admin „{username}“ angelegt")
     con.commit()
@@ -515,12 +536,10 @@ def api_login():
     ok = bool(row) and check_password_hash(row["password_hash"], pw)
     if not row:
         check_password_hash(DUMMY_HASH, pw)
-    con.execute("INSERT INTO login_attempts(ts, remote, username, ok) VALUES(?,?,?,?)",
-                (time.time(), remote, username, int(ok)))
+    con.execute("INSERT INTO login_attempts(ts, remote, ok) VALUES(?,?,?)", (time.time(), remote, int(ok)))
     con.execute("DELETE FROM login_attempts WHERE ts<?", (time.time() - 86400,))
     if not ok:
         con.commit()
-        time.sleep(0.4)
         raise ApiError("Benutzername oder Passwort falsch", 401)
     _start_session(row)
     con.execute("UPDATE users SET last_login=? WHERE id=?", (now(), row["id"]))
@@ -577,13 +596,12 @@ def api_user_create():
     check_password_policy(pw)
     con = db()
     try:
-        cur = con.execute("INSERT INTO users(username, password_hash, role, created_at) VALUES(?,?,?,?)",
-                          (username, generate_password_hash(pw), role, now()))
+        uid = add_user(con, username, pw, role)
     except sqlite3.IntegrityError:
         raise ApiError("Benutzername existiert bereits")
-    log("create", "user", cur.lastrowid, f"Benutzer „{username}“ ({role}) angelegt")
+    log("create", "user", uid, f"Benutzer „{username}“ ({role}) angelegt")
     con.commit()
-    return jsonify(ok=True, id=cur.lastrowid)
+    return jsonify(ok=True, id=uid)
 
 
 def _admin_count(con):
@@ -808,28 +826,27 @@ def most_specific_subnet(con, section_id, ip):
     return row["id"] if row else None
 
 
-def rebalance(con, section_id):
-    """Assign every address of a section to its most specific containing subnet."""
-    subs = con.execute("SELECT id, start_key, end_key, prefix FROM subnets WHERE section_id=?", (section_id,)).fetchall()
-    addrs = con.execute(
-        "SELECT a.id, a.ip_key, a.subnet_id FROM addresses a JOIN subnets s ON s.id=a.subnet_id WHERE s.section_id=?",
-        (section_id,),
-    ).fetchall()
-    for a in addrs:
-        best = None
-        for s in subs:
-            if s["start_key"] <= a["ip_key"] <= s["end_key"] and (best is None or s["prefix"] > best["prefix"]):
-                best = s
-        if best and best["id"] != a["subnet_id"]:
-            try:
-                con.execute("UPDATE addresses SET subnet_id=? WHERE id=?", (best["id"], a["id"]))
-            except sqlite3.IntegrityError:
-                pass
+def rebalance(con, p):
+    """Assign the addresses in the range of subnet p to their most specific subnet."""
+    here = ("FROM addresses a JOIN subnets s ON s.id=a.subnet_id WHERE s.section_id=? AND a.ip_key BETWEEN ? AND ?",
+            (p["section_id"], p["start_key"], p["end_key"]))
+    dup = con.execute(f"SELECT a.ip {here[0]} GROUP BY a.ip_key HAVING COUNT(*)>1 LIMIT 1", here[1]).fetchone()
+    if dup:
+        raise ApiError(f"{dup['ip']} wäre in diesem Bereich doppelt vergeben – bitte zuerst einen der Einträge löschen", 409)
+    con.execute(
+        "UPDATE addresses SET subnet_id=(SELECT id FROM subnets WHERE section_id=? AND start_key<=ip_key AND end_key>=ip_key "
+        f"ORDER BY prefix DESC LIMIT 1) WHERE id IN (SELECT a.id {here[0]})", (p["section_id"], *here[1]))
+    net = ipaddress.ip_network(p["cidr"])
+    for a in con.execute(f"SELECT a.ip {here[0]}", here[1]):
+        if is_system_addr(ipaddress.ip_address(a["ip"]), net):
+            raise ApiError(f"{a['ip']} ist schon vergeben, wäre in {net} aber Netz- oder Broadcastadresse")
 
 
 def _subnet_payload(con, d, sid=None):
     cidr_in = field(d, "cidr", 64, "Netz")
     try:
+        if "/" not in cidr_in or "%" in cidr_in:  # no silent /32, no zone ids
+            raise ValueError
         net = ipaddress.ip_network(cidr_in, strict=False)
     except ValueError:
         raise ApiError("Ungültiges Netz – Beispiel: 192.168.10.0/24 oder 2001:db8::/64")
@@ -872,7 +889,7 @@ def api_subnet_create():
     p["created_at"] = p["updated_at"] = now()
     cols = ", ".join(p)
     cur = con.execute(f"INSERT INTO subnets({cols}) VALUES({', '.join('?' * len(p))})", tuple(p.values()))
-    rebalance(con, p["section_id"])
+    rebalance(con, p)
     log("create", "subnet", cur.lastrowid, f"Subnetz {p['cidr']} „{p['name']}“ angelegt")
     con.commit()
     return jsonify(ok=True, id=cur.lastrowid)
@@ -883,7 +900,9 @@ def api_subnet_create():
 def api_subnet_update(sid):
     con = db()
     old = get_subnet(sid, con)
-    p = _subnet_payload(con, body(), sid)
+    d = body()
+    check_unchanged(old, d)
+    p = _subnet_payload(con, d, sid)
     net = ipaddress.ip_network(p["cidr"])
     outside = [r["ip"] for r in con.execute("SELECT ip FROM addresses WHERE subnet_id=?", (sid,))
                if ipaddress.ip_address(r["ip"]) not in net]
@@ -894,9 +913,9 @@ def api_subnet_update(sid):
             raise ApiError(f"{_range_label(r)} läge außerhalb des neuen Netzes – bitte zuerst anpassen oder löschen")
     p["updated_at"] = now()
     con.execute(f"UPDATE subnets SET {', '.join(k + '=?' for k in p)} WHERE id=?", (*p.values(), sid))
-    rebalance(con, p["section_id"])
-    if old["section_id"] != p["section_id"]:
-        rebalance(con, old["section_id"])
+    if (old["cidr"], old["section_id"]) != (p["cidr"], p["section_id"]):  # a new name must not trip over old data
+        rebalance(con, p)
+        con.execute("DELETE FROM scans WHERE subnet_id=?", (sid,))
     log("update", "subnet", sid, f"Subnetz {p['cidr']} „{p['name']}“ geändert")
     con.commit()
     return jsonify(ok=True)
@@ -907,6 +926,7 @@ def api_subnet_update(sid):
 def api_subnet_delete(sid):
     con = db()
     s = get_subnet(sid, con)
+    check_unchanged(s, request.get_json(silent=True) or {})
     parent = con.execute(
         "SELECT id FROM subnets WHERE section_id=? AND id<>? AND start_key<=? AND end_key>=? AND prefix<? "
         "ORDER BY prefix DESC LIMIT 1",
@@ -915,8 +935,10 @@ def api_subnet_delete(sid):
     count = con.execute("SELECT COUNT(*) FROM addresses WHERE subnet_id=?", (sid,)).fetchone()[0]
     moved = 0
     if parent and count:
-        cur = con.execute("UPDATE OR IGNORE addresses SET subnet_id=? WHERE subnet_id=?", (parent["id"], sid))
-        moved = cur.rowcount
+        try:
+            moved = con.execute("UPDATE addresses SET subnet_id=? WHERE subnet_id=?", (parent["id"], sid)).rowcount
+        except sqlite3.IntegrityError:
+            raise ApiError("Eine Adresse gibt es auch im übergeordneten Netz – bitte zuerst einen der Einträge löschen", 409)
     ranges = len(subnet_ranges(con, sid))
     con.execute("DELETE FROM subnets WHERE id=?", (sid,))
     msg = f"Subnetz {s['cidr']} „{s['name']}“ gelöscht"
@@ -935,17 +957,17 @@ def subnet_calc(net):
         "size": str(net.num_addresses),
         "usable": str(capacity(net)),
     }
+    small = net.num_addresses <= 2
+    first = net.network_address + (0 if small else 1)
+    last = net.broadcast_address - (0 if small or net.version == 6 else 1)
     if net.version == 4:
-        hosts = list(net.hosts()) if net.num_addresses <= 2 else None
-        first = hosts[0] if hosts else (net.network_address + (1 if net.prefixlen <= 30 else 0))
-        last = hosts[-1] if hosts else (net.broadcast_address - (1 if net.prefixlen <= 30 else 0))
         info.update(
             netmask=str(net.netmask), wildcard=str(net.hostmask),
             broadcast=str(net.broadcast_address) if net.prefixlen <= 30 else "–",
             first=str(first), last=str(last), network_int=int(net.network_address),
         )
     else:
-        info.update(first=str(net.network_address + 1), last=str(net.broadcast_address),
+        info.update(first=str(first), last=str(last),
                     netmask=f"/{net.prefixlen}", wildcard="–", broadcast="–")
     return info
 
@@ -998,28 +1020,30 @@ def api_next_free(sid):
     if rng and rng["subnet_id"] != sid:
         raise ApiError("IP-Bereich nicht gefunden", 404)
     used = {r["ip_key"] for r in addresses_in_range(con, sub)}
-    gw = sub["gateway"]
-    limit = 200000
-    for i, h in enumerate(range_hosts(net, rng) if rng else net.hosts()):
-        if i > limit:
-            break
-        if ip_key(h) not in used and str(h) != gw:
+    for s in con.execute("SELECT * FROM subnets WHERE section_id=? AND start_key>=? AND end_key<=?",
+                         (sub["section_id"], sub["start_key"], sub["end_key"])):
+        if s["gateway"]:
+            used.add(ip_key(ipaddress.ip_address(s["gateway"])))
+        if s["version"] == 4 and s["prefix"] <= 30:
+            used |= {s["start_key"], s["end_key"]}
+    for h in range_hosts(net, rng) if rng else net.hosts():  # ends at the first gap
+        if ip_key(h) not in used:
             return jsonify(ip=str(h))
     raise ApiError(f"Keine freie Adresse mehr im IP-Bereich „{rng['name']}“" if rng
                    else "Keine freie Adresse mehr in diesem Netz", 404)
 
 
 @app.post("/api/subnets/<int:sid>/scan")
-@require("editor")
+@require("editor", lock=False)
 def api_scan(sid):
     con = db()
     sub = get_subnet(sid, con)
     net = ipaddress.ip_network(sub["cidr"])
     if net.version != 4:
         raise ApiError("Ping-Scan ist nur für IPv4 verfügbar")
-    hosts = list(net.hosts())
-    if len(hosts) > SCAN_MAX:
+    if capacity(net) > SCAN_MAX:
         raise ApiError(f"Netz zu groß für einen Scan (max. {SCAN_MAX} Hosts, also /22)")
+    hosts = list(net.hosts())
     ping = shutil.which("ping")
     if not ping:
         raise ApiError("Das Programm „ping“ ist auf dem Server nicht installiert")
@@ -1028,18 +1052,17 @@ def api_scan(sid):
         try:
             r = subprocess.run([ping, "-c", "1", "-W", "1", "-n", str(ip)],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4)
-            return r.returncode == 0
+            return r.returncode
         except Exception:
-            return False
+            return 1
 
     with ThreadPoolExecutor(64) as ex:
         results = list(ex.map(probe, hosts))
-    alive = [str(ip) for ip, ok in zip(hosts, results) if ok]
+    if set(results) == {2}:  # 1 = no answer, 2 = ping itself failed (not allowed, no route)
+        raise ApiError("Der Ping-Scan funktioniert auf diesem Server nicht (keine Berechtigung oder keine Route)", 502)
+    alive = [str(ip) for ip, rc in zip(hosts, results) if rc == 0]
     known = {a["ip"]: a for a in addresses_in_range(con, sub)}
     ts = now()
-    for ip in alive:
-        if ip in known:
-            con.execute("UPDATE addresses SET last_seen=? WHERE id=?", (ts, known[ip]["id"]))
     unknown = [ip for ip in alive if ip not in known]
     names = {}
     if unknown:
@@ -1053,6 +1076,11 @@ def api_scan(sid):
             except Exception:
                 pass
     payload = [{"ip": ip, "dns": names.get(ip, "")} for ip in alive]
+    con.execute("BEGIN IMMEDIATE")
+    if get_subnet(sid, con)["cidr"] != sub["cidr"]:
+        raise ApiError("Das Netz wurde während des Scans geändert", 409)
+    con.executemany("UPDATE addresses SET last_seen=? WHERE id=? AND ip=?",
+                    [(ts, known[ip]["id"], ip) for ip in alive if ip in known])
     con.execute("INSERT OR REPLACE INTO scans(subnet_id, ts, alive) VALUES(?,?,?)", (sid, ts, json.dumps(payload)))
     log("scan", "subnet", sid, f"Scan {sub['cidr']}: {len(alive)} online, {len(unknown)} unbekannt")
     con.commit()
@@ -1168,6 +1196,12 @@ def _address_fields(d):
     }
 
 
+def check_unchanged(row, d):
+    """The UI sends the updated_at it has seen. Also catches an id that SQLite has given to a new entry."""
+    if "updated_at" in d and d["updated_at"] != row["updated_at"]:
+        raise ApiError("Der Eintrag wurde inzwischen geändert – bitte schließen und neu öffnen", 409)
+
+
 def _check_ip_free(con, section_id, ip, exclude_id=None):
     row = con.execute(
         "SELECT a.id, s.cidr FROM addresses a JOIN subnets s ON s.id=a.subnet_id "
@@ -1194,8 +1228,9 @@ def api_address_create():
     sub = get_subnet(int_or_none(d.get("subnet_id")) or 0, con)
     ip = parse_ip(d.get("ip"))
     _validate_ip_for_subnet(sub, ip)
+    target = most_specific_subnet(con, sub["section_id"], ip)
+    _validate_ip_for_subnet(get_subnet(target, con), ip)
     _check_ip_free(con, sub["section_id"], ip)
-    target = most_specific_subnet(con, sub["section_id"], ip) or sub["id"]
     f = _address_fields(d)
     ts = now()
     cur = con.execute(
@@ -1218,6 +1253,7 @@ def api_address_update(aid):
         raise ApiError("Adresse nicht gefunden", 404)
     sub = get_subnet(old["subnet_id"], con)
     d = body()
+    check_unchanged(old, d)
     ip = parse_ip(d.get("ip") or old["ip"])
     target = old["subnet_id"]
     if str(ip) != old["ip"]:
@@ -1226,6 +1262,7 @@ def api_address_update(aid):
             raise ApiError(f"{ip} liegt in keinem Subnetz dieses Bereichs")
         _validate_ip_for_subnet(get_subnet(target, con), ip)
         _check_ip_free(con, sub["section_id"], ip, aid)
+        con.execute("UPDATE addresses SET last_seen=NULL WHERE id=?", (aid,))
     f = _address_fields(d)
     con.execute(
         "UPDATE addresses SET subnet_id=?, ip=?, ip_key=?, hostname=?, description=?, mac=?, owner=?, device_type=?, "
@@ -1245,6 +1282,7 @@ def api_address_delete(aid):
     old = con.execute("SELECT * FROM addresses WHERE id=?", (aid,)).fetchone()
     if not old:
         raise ApiError("Adresse nicht gefunden", 404)
+    check_unchanged(old, request.get_json(silent=True) or {})
     con.execute("DELETE FROM addresses WHERE id=?", (aid,))
     log("delete", "address", aid, f"{old['ip']} {old['hostname']}".strip() + " gelöscht")
     con.commit()
@@ -1256,20 +1294,21 @@ def api_address_delete(aid):
 def api_address_bulk():
     con = db()
     d = body()
-    ids = [int(i) for i in (d.get("ids") or []) if str(i).isdigit()][:5000]
+    ids = d.get("ids")
     action = d.get("action")
+    ids = {int(i) for i in ids if str(i).isdecimal()} if isinstance(ids, list) else None
     if not ids:
         raise ApiError("Keine Adressen ausgewählt")
-    marks = ",".join("?" * len(ids))
     if action == "delete":
-        n = con.execute(f"DELETE FROM addresses WHERE id IN ({marks})", ids).rowcount
+        n = con.executemany("DELETE FROM addresses WHERE id=?", [(i,) for i in ids]).rowcount
         log("delete", "address", None, f"{n} Adressen gelöscht (Mehrfachauswahl)")
     elif action == "status":
         st = d.get("status")
         if st not in STATUSES:
             raise ApiError("Ungültiger Status")
-        n = con.execute(f"UPDATE addresses SET status=?, updated_at=?, updated_by=? WHERE id IN ({marks})",
-                        (st, now(), current_user()["username"], *ids)).rowcount
+        ts, user = now(), current_user()["username"]
+        n = con.executemany("UPDATE addresses SET status=?, updated_at=?, updated_by=? WHERE id=?",
+                            [(st, ts, user, i) for i in ids]).rowcount
         log("update", "address", None, f"{n} Adressen auf „{STATUSES[st]}“ gesetzt")
     else:
         raise ApiError("Unbekannte Aktion")
@@ -1298,21 +1337,22 @@ def api_import(sid):
     sub = get_subnet(sid, con)
     d = body()
     text = str(d.get("csv") or "")
-    update = bool(d.get("update"))
-    text = text.lstrip("\ufeff")
-    lines = text.splitlines()
-    if lines and lines[0].lower().startswith("sep="):
-        lines = lines[1:]
-    if not lines:
+    update = d.get("update") is True
+    text = re.sub(r"\A\ufeff?(sep=.*\r?\n)?", "", text, flags=re.I)
+    if not text.strip():
         raise ApiError("Die Datei ist leer")
-    sample = "\n".join(lines[:5])
+    sample = "\n".join(text.splitlines()[:5])
     try:
         dialect = csv.Sniffer().sniff(sample, delimiters=";,\t|")
         delim = dialect.delimiter
     except csv.Error:
         delim = ";" if sample.count(";") >= sample.count(",") else ","
-    reader = csv.reader(lines, delimiter=delim)
-    header = [h.strip().lower() for h in next(reader)]
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delim, strict=True)
+    try:
+        header, *rows = reader
+    except csv.Error as e:
+        raise ApiError(f"Zeile {reader.line_num}: Die Datei ist keine gültige CSV-Datei, oft fehlt ein Anführungszeichen ({e})")
+    header = [h.strip().lower() for h in header]
     colmap = {}
     for idx, h in enumerate(header):
         for key, aliases in IMPORT_ALIASES.items():
@@ -1323,7 +1363,7 @@ def api_import(sid):
     created = updated = skipped = 0
     errors = []
     user = current_user()["username"]
-    for lineno, row in enumerate(reader, start=2):
+    for lineno, row in enumerate(rows, start=2):
         if not any(c.strip() for c in row):
             continue
 
@@ -1338,8 +1378,11 @@ def api_import(sid):
                 continue
             ip = parse_ip(col("ip"))
             _validate_ip_for_subnet(sub, ip)
+            target = most_specific_subnet(con, sub["section_id"], ip)
+            if target != sid:
+                _validate_ip_for_subnet(get_subnet(target, con), ip)
             payload = {k: col(k) for k in IMPORT_ALIASES if k != "ip"}
-            payload["status"] = STATUS_ALIASES.get(raw_status, "active") if raw_status else "active"
+            payload["status"] = STATUS_ALIASES.get(raw_status, raw_status)
             f = _address_fields(payload)
             existing = con.execute(
                 "SELECT a.id FROM addresses a JOIN subnets s ON s.id=a.subnet_id WHERE s.section_id=? AND a.ip_key=?",
@@ -1350,15 +1393,11 @@ def api_import(sid):
                 if not update:
                     skipped += 1
                     continue
-                con.execute(
-                    "UPDATE addresses SET hostname=?, description=?, mac=?, owner=?, device_type=?, status=?, note=?, "
-                    "updated_at=?, updated_by=? WHERE id=?",
-                    (f["hostname"], f["description"], f["mac"], f["owner"], f["device_type"], f["status"], f["note"],
-                     ts, user, existing["id"]),
-                )
+                f = {k: v for k, v in f.items() if k in colmap}
+                con.execute(f"UPDATE addresses SET {''.join(k + '=?, ' for k in f)}updated_at=?, updated_by=? WHERE id=?",
+                            (*f.values(), ts, user, existing["id"]))
                 updated += 1
             else:
-                target = most_specific_subnet(con, sub["section_id"], ip) or sid
                 con.execute(
                     "INSERT INTO addresses(subnet_id, ip, ip_key, hostname, description, mac, owner, device_type, "
                     "status, note, created_at, updated_at, updated_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -1367,11 +1406,10 @@ def api_import(sid):
                 )
                 created += 1
         except ApiError as e:
-            if len(errors) < 50:
-                errors.append(f"Zeile {lineno}: {e.msg}")
+            errors.append(f"Zeile {lineno}: {e.msg}")
     log("import", "subnet", sid, f"Import {sub['cidr']}: {created} neu, {updated} aktualisiert, {skipped} übersprungen")
     con.commit()
-    return jsonify(created=created, updated=updated, skipped=skipped, errors=errors)
+    return jsonify(created=created, updated=updated, skipped=skipped, failed=len(errors), errors=errors[:50])
 
 
 # --------------------------------------------------------------------------- Search & dashboard
@@ -1383,20 +1421,17 @@ def api_search():
     if len(q) < 2:
         return jsonify(subnets=[], addresses=[], vlans=[])
     con = db()
-    like = f"%{q}%"
+    ql = q.casefold()
     hexq = re.sub(r"[^0-9a-fA-F]", "", q)
-    mac_like = f"%{hexq.upper()}%" if len(hexq) >= 4 and re.fullmatch(r"[0-9a-fA-F:\-.]+", q) else None
+    mac = hexq.upper() if len(hexq) >= 4 and re.fullmatch(r"[0-9a-fA-F:\-.]+", q) else None
     addrs = [dict(r) for r in con.execute(
         "SELECT a.*, s.cidr AS subnet_cidr, s.name AS subnet_name FROM addresses a JOIN subnets s ON s.id=a.subnet_id "
-        "WHERE a.ip LIKE ? OR a.hostname LIKE ? OR a.description LIKE ? OR a.mac LIKE ? OR a.owner LIKE ? "
-        "OR a.note LIKE ? OR a.device_type LIKE ? OR (? IS NOT NULL AND REPLACE(a.mac, ':', '') LIKE ?) "
-        "ORDER BY a.ip_key LIMIT 100",
-        (like, like, like, like, like, like, like, mac_like, mac_like),
+        "WHERE instr(fold(a.ip || char(10) || a.hostname || char(10) || a.description || char(10) || a.mac || char(10) "
+        "|| a.owner || char(10) || a.note || char(10) || a.device_type), ?) OR instr(REPLACE(a.mac, ':', ''), ?) "
+        "ORDER BY a.ip_key LIMIT 100", (ql, mac),
     )]
     subs = all_subnets(con)
-    ql = q.lower()
-    hits = [s for s in subs if ql in s["cidr"].lower() or ql in (s["name"] or "").lower()
-            or ql in (s["description"] or "").lower() or ql in (s["location"] or "").lower()]
+    hits = [s for s in subs if ql in "\n".join((s["cidr"], s["name"], s["description"], s["location"])).casefold()]
     try:  # query is an IP → also list containing subnets
         ip = ipaddress.ip_address(q)
         k = ip_key(ip)
@@ -1404,8 +1439,8 @@ def api_search():
     except ValueError:
         pass
     vlans = [dict(r) for r in con.execute(
-        "SELECT * FROM vlans WHERE CAST(number AS TEXT)=? OR name LIKE ? OR description LIKE ? ORDER BY number LIMIT 30",
-        (q, like, like),
+        "SELECT * FROM vlans WHERE CAST(number AS TEXT)=? OR instr(fold(name || char(10) || description), ?) "
+        "ORDER BY number LIMIT 30", (q, ql),
     )]
     return jsonify(subnets=hits[:50], addresses=addrs, vlans=vlans)
 
@@ -1439,7 +1474,7 @@ def api_dashboard():
 @app.get("/api/log")
 @require("viewer")
 def api_log():
-    limit = min(int_or_none(request.args.get("limit")) or 100, 1000)
+    limit = max(1, min(int_or_none(request.args.get("limit")) or 100, 1000))
     before = int_or_none(request.args.get("before"))
     q = (request.args.get("q") or "").strip()
     sql, args = "SELECT * FROM changelog WHERE 1=1", []
@@ -1447,8 +1482,8 @@ def api_log():
         sql += " AND id<?"
         args.append(before)
     if q:
-        sql += " AND (summary LIKE ? OR username LIKE ?)"
-        args += [f"%{q}%", f"%{q}%"]
+        sql += " AND instr(fold(summary || char(10) || username), ?)"
+        args.append(q.casefold())
     sql += " ORDER BY id DESC LIMIT ?"
     args.append(limit)
     return jsonify([dict(r) for r in db().execute(sql, args)])
@@ -1555,7 +1590,11 @@ def _safe_name(s):
 def _xlsx_write_table(ws, headers, rows, widths, tname, status_col=None):
     ws.append(headers)
     for r in rows:
-        ws.append(r)
+        ws.append([ILLEGAL_CHARACTERS_RE.sub("", v) if isinstance(v, str) else v for v in r])
+    for row in ws.iter_rows(min_row=2):
+        for c in row:
+            if c.data_type == "f":
+                c.data_type = "s"
     head_font = Font(bold=True, color="FFFFFF")
     head_fill = PatternFill("solid", fgColor="312E81")
     for c in ws[1]:
@@ -1669,13 +1708,18 @@ BACKUP_TABLES = {
 }
 
 
+def dump(con):
+    con.execute("BEGIN")  # one snapshot for all tables
+    have = {r[0] for r in con.execute("SELECT name FROM sqlite_master")}
+    return {t: [dict(r) for r in con.execute(f"SELECT {', '.join(cols)} FROM {t} ORDER BY id")]
+            for t, cols in BACKUP_TABLES.items() if t in have}  # ip_ranges is missing in files from 1.0.0
+
+
 @app.get("/api/backup/json")
 @require("admin")
 def api_backup_json():
     con = db()
-    data = {"app": "pyipam", "format": 1, "version": VERSION, "created": now()}
-    for t, cols in BACKUP_TABLES.items():
-        data[t] = [dict(r) for r in con.execute(f"SELECT {', '.join(cols)} FROM {t} ORDER BY id")]
+    data = {"app": "pyipam", "format": 1, "version": VERSION, "created": now(), **dump(con)}
     payload = json.dumps(data, ensure_ascii=False, indent=1)
     return Response(payload, mimetype="application/json", headers={
         "Content-Disposition": f'attachment; filename="ipam_backup_{datetime.date.today().isoformat()}.json"'})
@@ -1702,12 +1746,24 @@ def api_backup_db():
 @require("admin")
 def api_restore():
     d = body()
-    if d.get("app") not in ("pyipam", "ipam-lite") or d.get("format") != 1:
+    if "file" in d:  # one of the copies on the server
+        if d["file"] not in backup_files():
+            raise ApiError("Sicherung nicht gefunden", 404)
+        src = sqlite3.connect(os.path.join(BACKUP_DIR, d["file"]))
+        src.row_factory = sqlite3.Row
+        try:
+            d = {"created": d["file"], **dump(src)}
+        except sqlite3.DatabaseError:
+            raise ApiError("Die Sicherung ist beschädigt")
+        finally:
+            src.close()
+    elif d.get("app") not in ("pyipam", "ipam-lite") or d.get("format") != 1:
         raise ApiError("Das ist keine gültige pyIPAM-Sicherung")
+    if not all(isinstance(d.get(t), list) for t in BACKUP_TABLES if t != "ip_ranges"):
+        raise ApiError("Die Sicherung ist unvollständig")
     con = db()
     make_backup(force_name=f"pre-restore-{datetime.datetime.now():%Y%m%d-%H%M%S}.db")
     try:
-        con.execute("BEGIN")
         for t in ("addresses", "ip_ranges", "subnets", "vlans", "sections", "scans"):
             con.execute(f"DELETE FROM {t}")
         for sct in d.get("sections") or []:
@@ -1716,8 +1772,9 @@ def api_restore():
         for v in d.get("vlans") or []:
             con.execute("INSERT INTO vlans(id, number, name, description) VALUES(?,?,?,?)",
                         (int(v["id"]), int(v["number"]), v.get("name") or "", v.get("description") or ""))
+        nets = {}
         for s in d.get("subnets") or []:
-            net = ipaddress.ip_network(s["cidr"], strict=False)
+            net = nets[int(s["id"])] = ipaddress.ip_network(s["cidr"], strict=False)
             con.execute(
                 "INSERT INTO subnets(id, section_id, cidr, version, prefix, start_key, end_key, name, description, "
                 "vlan_id, gateway, dns, location, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -1727,6 +1784,8 @@ def api_restore():
                  s.get("location") or "", s.get("created_at"), s.get("updated_at")))
         for a in d.get("addresses") or []:
             ip = ipaddress.ip_address(a["ip"])
+            if ip not in nets[int(a["subnet_id"])]:
+                raise ValueError(f"{ip} liegt nicht im angegebenen Netz")
             con.execute(
                 "INSERT INTO addresses(id, subnet_id, ip, ip_key, hostname, description, mac, owner, device_type, "
                 "status, note, last_seen, created_at, updated_at, updated_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -1755,12 +1814,10 @@ def api_restore():
 @require("admin")
 def api_backup_list():
     files = []
-    if os.path.isdir(BACKUP_DIR):
-        for f in sorted(os.listdir(BACKUP_DIR), reverse=True):
-            if f.endswith(".db"):
-                st = os.stat(os.path.join(BACKUP_DIR, f))
-                files.append({"name": f, "size": st.st_size,
-                              "mtime": datetime.datetime.fromtimestamp(st.st_mtime).astimezone().isoformat(timespec="seconds")})
+    for f in backup_files():
+        st = os.stat(os.path.join(BACKUP_DIR, f))
+        files.append({"name": f, "size": st.st_size,
+                      "mtime": datetime.datetime.fromtimestamp(st.st_mtime).astimezone().isoformat(timespec="seconds")})
     return jsonify(dir=BACKUP_DIR, keep=BACKUP_KEEP, files=files)
 
 
@@ -1788,8 +1845,8 @@ def _ask_password(random_pw):
         return pw
     while True:
         pw = getpass.getpass("New password: ")
-        if len(pw) < 8:
-            print("At least 8 characters.")
+        if not 8 <= len(pw) <= 256:
+            print("8 to 256 characters.")
             continue
         if getpass.getpass("Repeat: ") != pw:
             print("Passwords do not match.")
@@ -1823,8 +1880,7 @@ def cli():
             sys.exit("Invalid username")
         pw = _ask_password(args.random)
         try:
-            con.execute("INSERT INTO users(username, password_hash, role, created_at) VALUES(?,?,?,?)",
-                        (args.username, generate_password_hash(pw), args.role, now()))
+            add_user(con, args.username, pw, args.role)
         except sqlite3.IntegrityError:
             sys.exit("User already exists – use reset-password")
         con.commit()

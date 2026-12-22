@@ -375,6 +375,16 @@
   "IP-Bereich „{name}“ ({first} – {last})": "IP range “{name}” ({first} – {last})",
   "Bereich „{name}“": "Section “{name}”",
   "VLAN {number} „{name}“": "VLAN {number} “{name}”",
-  "Subnetz {net} „{name}“": "Subnet {net} “{name}”"
+  "Subnetz {net} „{name}“": "Subnet {net} “{name}”",
+  "{ip} wäre in diesem Bereich doppelt vergeben – bitte zuerst einen der Einträge löschen": "{ip} would exist twice in this section – please delete one of the entries first",
+  "{ip} ist schon vergeben, wäre in {net} aber Netz- oder Broadcastadresse": "{ip} is already in use, but would be the network or broadcast address of {net}",
+  "Eine Adresse gibt es auch im übergeordneten Netz – bitte zuerst einen der Einträge löschen": "One address also exists in the parent network – please delete one of the entries first",
+  "Der Ping-Scan funktioniert auf diesem Server nicht (keine Berechtigung oder keine Route)": "The ping scan does not work on this server (not permitted or no route)",
+  "Das Netz wurde während des Scans geändert": "The network was changed during the scan",
+  "Der Eintrag wurde inzwischen geändert – bitte schließen und neu öffnen": "This entry has been changed in the meantime – please close and open it again",
+  "Die Sicherung ist unvollständig": "The backup is incomplete",
+  "Die Sicherung ist beschädigt": "The backup is damaged",
+  "Sicherung nicht gefunden": "Backup not found",
+  "Die Datei ist keine gültige CSV-Datei, oft fehlt ein Anführungszeichen ({e})": "This is not a valid CSV file, often a quotation mark is missing ({e})"
  }
 }
