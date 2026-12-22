@@ -7,7 +7,7 @@
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
   const state = {
-    user: null, csrf: '', version: '', xlsx: false, statuses: {}, mapMax: 4096, scanMax: 1024,
+    user: null, csrf: '', version: '', xlsx: false, statuses: {}, rangeColors: {}, mapMax: 4096, scanMax: 1024,
     subnets: [], sections: [], vlans: [],
     collapsed: load('ipam.collapsed', {}),
   };
@@ -227,7 +227,7 @@
       return null;
     });
     if (!s) return;
-    Object.assign(state, { csrf: s.csrf, version: s.version, xlsx: s.xlsx, statuses: s.statuses, mapMax: s.map_max, scanMax: s.scan_max, user: s.user });
+    Object.assign(state, { csrf: s.csrf, version: s.version, xlsx: s.xlsx, statuses: s.statuses, rangeColors: s.range_colors, mapMax: s.map_max, scanMax: s.scan_max, user: s.user });
     if (!s.user) return renderAuth(s.setup_required);
     renderShell();
     await refreshMeta();
@@ -546,10 +546,10 @@
             <span><i style="box-shadow:inset 0 0 0 2px var(--st-gateway);border-color:transparent"></i>Gateway</span>
             ${scan ? '<span><i style="border:2px dashed var(--st-found)"></i>online, nicht erfasst</span>' : ''}
           </div></div>
-        <div class="card-body">${hostmapHTML()}
+        <div class="card-body">${rangesHTML()}${hostmapHTML()}
           <div class="faint" style="font-size:12.5px;margin-top:6px">${canEdit() ? 'Tipp: Freie Adresse anklicken, um sie direkt zu belegen. Belegte Adresse anklicken zum Bearbeiten.' : 'Belegte Adresse anklicken, um sie in der Liste zu zeigen.'}${scan ? ' Weißer Punkt = antwortet auf Ping.' : ''}</div>
         </div></div>`
-        : `<div class="card"><div class="card-body faint">${icon('grid')} Die Belegungskarte wird für IPv4-Netze bis /20 angezeigt. Für dieses Netz nutze „+ Adresse“ bzw. „Nächste freie“.</div></div>`}
+        : `<div class="card"><div class="card-body faint">${rangesHTML()}${icon('grid')} Die Belegungskarte wird für IPv4-Netze bis /20 angezeigt. Für dieses Netz nutze „+ Adresse“ bzw. „Nächste freie“.</div></div>`}
     `;
     renderAddrTable();
     if (highlightIp) {
@@ -622,8 +622,26 @@
       <button class="btn sm ghost" data-act="bulk-clear">Aufheben</button></div>` : '';
   }
 
+  // IP ranges: legend of the host map, for editors also the place to manage them
+  function rangeSpan(r) {
+    const { subnet: s } = cur.d;
+    if (s.version !== 4 || s.prefix < 24) return `${r.first_ip} – ${r.last_ip}`;
+    return [r.first_ip, r.last_ip].map((ip) => `.${ip.split('.')[3]}`).join(' – ');
+  }
+
+  function rangesHTML() {
+    const { ranges } = cur.d;
+    const ed = canEdit();
+    if (!ranges.length && !ed) return '';
+    const inner = (r) => `<i style="background:var(--rg-${esc(r.color)})"></i><b>${esc(r.name)}</b><span class="mono">${esc(rangeSpan(r))}</span>`;
+    return `<div class="ranges"><span>IP-Bereiche</span>
+      ${ranges.map((r) => (ed ? `<button class="chip" data-act="range-edit" data-id="${r.id}" title="IP-Bereich bearbeiten">${inner(r)}</button>` : `<span class="chip">${inner(r)}</span>`)).join('')}
+      ${ed ? `<button class="btn sm ghost" data-act="range-add">${icon('plus')} IP-Bereich</button>` : ''}</div>`;
+  }
+
   function hostmapHTML() {
     const { calc: c, subnet: s, addresses, scan, children } = cur.d;
+    const ranges = cur.d.ranges.map((r) => [ipToInt(r.first_ip), ipToInt(r.last_ip), r.color]);
     const base = c.network_int;
     const size = Number(c.size);
     const sys = c.prefix <= 30;
@@ -651,7 +669,9 @@
         else cls.push('free');
         if (ip === s.gateway) cls.push('gw');
         if (kids.some(([x, y]) => n >= x && n <= y)) cls.push('child');
-        tiles.push(`<div class="${cls.join(' ')}" data-ip="${ip}">${n % 256}</div>`);
+        const rg = !cls.includes('sys') && ranges.find(([x, y]) => n >= x && n <= y);
+        if (rg) cls.push('rg');
+        tiles.push(`<div class="${cls.join(' ')}" data-ip="${ip}"${rg ? ` style="--rg:var(--rg-${esc(rg[2])})"` : ''}>${n % 256}</div>`);
       }
       html += `<div class="hm-block">${size > 256 ? `<h4>${intToIp(base + b)}/24</h4>` : ''}<div class="hostmap cols-16">${tiles.join('')}</div></div>`;
     }
@@ -673,6 +693,8 @@
     } else if (sc) html += `<br>Online, aber nicht erfasst${sc.dns ? `<br>DNS: ${esc(sc.dns)}` : ''}${canEdit() ? '<br>Klicken zum Übernehmen' : ''}`;
     else html += canEdit() ? '<br>frei – klicken zum Belegen' : '<br>frei';
     if (ip === cur.d.subnet.gateway) html += '<br>Gateway';
+    const rg = cur.d.ranges.find((r) => ipToInt(ip) >= ipToInt(r.first_ip) && ipToInt(ip) <= ipToInt(r.last_ip));
+    if (rg) html += `<br>IP-Bereich: ${esc(rg.name)}`;
     const tt = $('#tooltip');
     tt.innerHTML = html;
     tt.hidden = false;
@@ -720,7 +742,9 @@
     const fields = `
       ${quick ? `<div class="ip-hero">${icon('plus')}<div><div class="mono">${esc(ip)}</div><div class="muted">${esc(s.cidr)}${s.name ? ` · ${esc(s.name)}` : ''}</div></div></div><input type="hidden" name="ip" value="${esc(ip)}">`
         : `<div class="field"><label>IP-Adresse</label><div class="input-group"><input class="input mono" name="ip" value="${v('ip')}" placeholder="${esc(c.first)}" ${dis} ${isNew ? 'autofocus' : ''}>
-           ${isNew ? `<button type="button" class="btn" data-x="nextfree" title="Nächste freie Adresse einsetzen">${icon('wand')} Nächste freie</button>` : ''}</div></div>`}
+           ${isNew ? `<button type="button" class="btn" data-x="nextfree" title="Nächste freie Adresse einsetzen">${icon('wand')} Nächste freie</button>` : ''}</div></div>
+          ${isNew && cur.d.ranges.length ? `<div class="field"><label>„Nächste freie“ suchen in</label><select class="input" name="range"><option value="">– ganzes Netz –</option>
+            ${cur.d.ranges.map((r) => `<option value="${r.id}">${esc(r.name)} (${esc(rangeSpan(r))})</option>`).join('')}</select></div>` : ''}`}
       <div class="field"><label>Hostname</label><div class="input-group"><input class="input" name="hostname" value="${v('hostname')}" placeholder="z. B. nas01" ${quick ? 'autofocus' : ''} ${dis}>
         ${ed ? `<button type="button" class="btn icon" data-x="dns" title="Hostname per Reverse-DNS ermitteln">${icon('globe')}</button>` : ''}</div></div>
       <div class="field"><label>Status</label>${seg}</div>
@@ -775,6 +799,7 @@
             deleteAddress(a);
           }
         });
+        if (mm.form.range) mm.form.range.addEventListener('change', () => fillNextFree(mm.form.ip));
         if (isNew && !quick) fillNextFree(mm.form.ip, false);
       },
     });
@@ -782,11 +807,15 @@
   }
 
   async function fillNextFree(input, notify = true) {
+    const range = input.form.range ? input.form.range.value : '';
     try {
-      const r = await api('GET', `api/subnets/${cur.id}/next-free`);
+      const r = await api('GET', `api/subnets/${cur.id}/next-free${range ? `?range=${range}` : ''}`);
       input.value = r.ip;
       if (document.activeElement === input || notify) { input.focus(); input.select(); }
-    } catch (e) { if (notify) toast(e.message, 'err'); }
+    } catch (e) {
+      if (range) input.value = ''; // do not keep an address from outside the chosen range
+      if (notify) toast(e.message, 'err');
+    }
   }
 
   async function deleteAddress(a) {
@@ -794,6 +823,43 @@
     try {
       await api('DELETE', `api/addresses/${a.id}`);
       toast(`${a.ip} gelöscht`);
+      reloadSubnet();
+    } catch (e) { toast(e.message, 'err'); }
+  }
+
+  // ------------------------------------------------------------------ IP range dialog
+  function rangeModal(r = null) {
+    const { subnet: s, calc: c, ranges } = cur.d;
+    const v = (k) => esc(r ? r[k] : '');
+    const colors = Object.keys(state.rangeColors);
+    const uses = (k) => ranges.filter((x) => x.color === k).length;
+    const color = r ? r.color : colors.reduce((a, b) => (uses(b) < uses(a) ? b : a));
+    formModal({
+      title: r ? 'IP-Bereich bearbeiten' : 'IP-Bereich anlegen',
+      sub: `in <span class="mono">${esc(s.cidr)}</span>`,
+      fields: `
+        <div class="grid-2">
+          <div class="field"><label>Von</label><input class="input mono" name="first_ip" value="${v('first_ip')}" placeholder="${esc(c.first)}" autofocus></div>
+          <div class="field"><label>Bis</label><input class="input mono" name="last_ip" value="${v('last_ip')}" placeholder="${esc(c.last)}"></div>
+        </div>
+        <div class="field"><label>Name</label><input class="input" name="name" value="${v('name')}" placeholder="z. B. Server, VMs, DHCP-Pool"></div>
+        <div class="field"><label>Farbe</label><div class="segmented">${Object.entries(state.rangeColors).map(([k, l]) => `<label><input type="radio" name="color" value="${k}" ${k === color ? 'checked' : ''}><span><i class="sdot" style="background:var(--rg-${k})"></i>${esc(l)}</span></label>`).join('')}</div></div>`,
+      submit: r ? 'Speichern' : 'Anlegen',
+      left: r ? `<button type="button" class="btn danger" data-x="delete">${icon('trash')} Löschen</button>` : '',
+      onMount: (m) => m.el.addEventListener('click', (e) => { if (e.target.closest('[data-x="delete"]')) { m.close(); deleteRange(r); } }),
+      onSubmit: async (f) => {
+        if (r) await api('PUT', `api/ranges/${r.id}`, f); else await api('POST', `api/subnets/${s.id}/ranges`, f);
+        toast(`IP-Bereich „${f.name}“ gespeichert`);
+        await reloadSubnet();
+      },
+    });
+  }
+
+  async function deleteRange(r) {
+    if (!(await confirmBox({ title: 'IP-Bereich löschen?', text: `„${esc(r.name)}“ (<span class="mono">${esc(r.first_ip)} – ${esc(r.last_ip)}</span>) wird entfernt. Die Adressen darin bleiben erhalten.` }))) return;
+    try {
+      await api('DELETE', `api/ranges/${r.id}`);
+      toast('IP-Bereich gelöscht');
       reloadSubnet();
     } catch (e) { toast(e.message, 'err'); }
   }
@@ -868,7 +934,7 @@
     const parent = parents[parents.length - 1];
     const text = `<span class="mono">${esc(s.cidr)}</span>${s.name ? ` „${esc(s.name)}“` : ''} wird gelöscht.<br><br>${own
       ? (parent ? `Die ${own} Adresse(n) werden in das übergeordnete Netz <span class="mono">${esc(parent.cidr)}</span> verschoben.` : `<b>Die ${own} Adresse(n) werden ebenfalls gelöscht.</b>`)
-      : 'Das Netz enthält keine eigenen Adressen.'}`;
+      : 'Das Netz enthält keine eigenen Adressen.'}${cur.d.ranges.length ? `<br>Die IP-Bereiche des Netzes (${cur.d.ranges.length}) werden mit gelöscht.` : ''}`;
     if (!(await confirmBox({ title: 'Subnetz löschen?', text }))) return;
     try {
       await api('DELETE', `api/subnets/${s.id}`);
@@ -958,6 +1024,8 @@
         try { await api('POST', 'api/addresses/bulk', { ids: [...cur.sel], action: 'status', status: k }); toast(`Status → ${l}`); reloadSubnet(); } catch (e) { toast(e.message, 'err'); }
       },
     }))),
+    'range-add': () => rangeModal(),
+    'range-edit': (t) => rangeModal(cur.d.ranges.find((r) => r.id === Number(t.dataset.id))),
     'export-menu': (t) => {
       const s = cur.d.subnet;
       const base = `api/export/subnet/${s.id}`;
@@ -1131,7 +1199,7 @@
             <p class="faint" style="font-size:12.5px;margin:6px 0 0">Excel/CSV sind zum Nachschlagen, wenn das IPAM selbst nicht läuft. Das JSON-Backup kann hier wieder eingespielt werden.</p>
           </div></div>
           <div class="card"><div class="card-head"><h2>${icon('restore')} Wiederherstellen</h2></div><div class="card-body">
-            <p style="margin-top:0">Spielt ein JSON-Backup ein und <b>ersetzt</b> alle Bereiche, VLANs, Subnetze und Adressen. Benutzer bleiben unverändert. Vorher wird automatisch eine Sicherung der aktuellen Datenbank angelegt.</p>
+            <p style="margin-top:0">Spielt ein JSON-Backup ein und <b>ersetzt</b> alle Bereiche, VLANs, Subnetze, IP-Bereiche und Adressen. Benutzer bleiben unverändert. Vorher wird automatisch eine Sicherung der aktuellen Datenbank angelegt.</p>
             <button class="btn danger" data-act="restore">${icon('upload')} JSON-Backup einspielen…</button>
             <input type="file" id="restore-file" accept=".json,application/json" hidden>
           </div></div>

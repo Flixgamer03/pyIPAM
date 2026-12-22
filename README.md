@@ -19,6 +19,7 @@ Python (Flask) + SQLite, a single backend file, no external CDNs (works fully of
 - **Local login** with its own user database – keeps working when your SSO (e.g. Authentik) is down. Roles: admin, editor, read-only
 - **Sections → subnets** (IPv4 and IPv6, nested, e.g. `/16` → `/24`), VLANs
 - **Host map** below each IPv4 subnet (up to /20): click a free address to quick-add it, click a used one to edit it
+- **IP ranges** per subnet (e.g. `.30–.69` VMs, `.101–.250` DHCP): named and colored in the host map, and the next free IP can be picked from a single range
 - **"+ Address"** button for manual entry; the next free IP is pre-filled
 - **Export** to CSV (opens cleanly in Excel) and formatted **Excel (.xlsx)**, optionally including free IPs – handy as an offline backup
 - **CSV import** (own export format, phpIPAM exports, custom lists)

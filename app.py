@@ -77,6 +77,8 @@ STATUS_ALIASES = {
     "dhcp": "dhcp", "dhcp-pool": "dhcp",
     "offline": "offline", "inaktiv": "offline", "inactive": "offline",
 }
+# IP ranges: keys only, the actual colors are defined in style.css (--rg-*) and stay clear of the status colors
+RANGE_COLORS = {"cyan": "Türkis", "pink": "Pink", "lime": "Limette", "brown": "Braun", "purple": "Lila"}
 ROLES = {"viewer": 1, "editor": 2, "admin": 3}
 USERNAME_RE = re.compile(r"^[A-Za-z0-9._@-]{2,64}$")
 
@@ -135,6 +137,17 @@ CREATE TABLE IF NOT EXISTS addresses(
 );
 CREATE INDEX IF NOT EXISTS idx_addresses_key ON addresses(ip_key);
 CREATE INDEX IF NOT EXISTS idx_addresses_subnet ON addresses(subnet_id);
+CREATE TABLE IF NOT EXISTS ip_ranges(
+  id INTEGER PRIMARY KEY,
+  subnet_id INTEGER NOT NULL REFERENCES subnets(id) ON DELETE CASCADE,
+  first_ip TEXT NOT NULL,
+  last_ip TEXT NOT NULL,
+  start_key TEXT NOT NULL,
+  end_key TEXT NOT NULL,
+  name TEXT NOT NULL,
+  color TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ip_ranges_subnet ON ip_ranges(subnet_id);
 CREATE TABLE IF NOT EXISTS scans(
   subnet_id INTEGER PRIMARY KEY REFERENCES subnets(id) ON DELETE CASCADE,
   ts TEXT, alive TEXT
@@ -449,6 +462,7 @@ def api_session():
         version=VERSION,
         xlsx=HAVE_XLSX,
         statuses=STATUSES,
+        range_colors=RANGE_COLORS,
         map_max=MAP_MAX,
         scan_max=SCAN_MAX,
     )
@@ -875,6 +889,9 @@ def api_subnet_update(sid):
                if ipaddress.ip_address(r["ip"]) not in net]
     if outside:
         raise ApiError(f"{len(outside)} Adresse(n) lägen außerhalb des neuen Netzes (z. B. {outside[0]})")
+    for r in subnet_ranges(con, sid):
+        if r["start_key"] < p["start_key"] or r["end_key"] > p["end_key"]:
+            raise ApiError(f"{_range_label(r)} läge außerhalb des neuen Netzes – bitte zuerst anpassen oder löschen")
     p["updated_at"] = now()
     con.execute(f"UPDATE subnets SET {', '.join(k + '=?' for k in p)} WHERE id=?", (*p.values(), sid))
     rebalance(con, p["section_id"])
@@ -900,9 +917,11 @@ def api_subnet_delete(sid):
     if parent and count:
         cur = con.execute("UPDATE OR IGNORE addresses SET subnet_id=? WHERE subnet_id=?", (parent["id"], sid))
         moved = cur.rowcount
+    ranges = len(subnet_ranges(con, sid))
     con.execute("DELETE FROM subnets WHERE id=?", (sid,))
     msg = f"Subnetz {s['cidr']} „{s['name']}“ gelöscht"
     msg += f" ({moved} Adressen ins übergeordnete Netz verschoben)" if moved else (f" ({count} Adressen gelöscht)" if count else "")
+    msg += f" ({ranges} IP-Bereiche gelöscht)" if ranges else ""
     log("delete", "subnet", sid, msg)
     con.commit()
     return jsonify(ok=True, moved=moved, deleted=count - moved)
@@ -958,6 +977,7 @@ def api_subnet_detail(sid):
         subnet=sub,
         calc=subnet_calc(net),
         addresses=addresses_in_range(con, sub),
+        ranges=subnet_ranges(con, sid),
         children=[s for s in subs if s["parent_id"] == sid],
         parents=chain,
         map_enabled=net.version == 4 and net.num_addresses <= MAP_MAX,
@@ -973,15 +993,20 @@ def api_next_free(sid):
     con = db()
     sub = get_subnet(sid, con)
     net = ipaddress.ip_network(sub["cidr"])
+    rid = int_or_none(request.args.get("range"))
+    rng = get_range(rid, con) if rid is not None else None
+    if rng and rng["subnet_id"] != sid:
+        raise ApiError("IP-Bereich nicht gefunden", 404)
     used = {r["ip_key"] for r in addresses_in_range(con, sub)}
     gw = sub["gateway"]
     limit = 200000
-    for i, h in enumerate(net.hosts()):
+    for i, h in enumerate(range_hosts(net, rng) if rng else net.hosts()):
         if i > limit:
             break
         if ip_key(h) not in used and str(h) != gw:
             return jsonify(ip=str(h))
-    raise ApiError("Keine freie Adresse mehr in diesem Netz", 404)
+    raise ApiError(f"Keine freie Adresse mehr im IP-Bereich „{rng['name']}“" if rng
+                   else "Keine freie Adresse mehr in diesem Netz", 404)
 
 
 @app.post("/api/subnets/<int:sid>/scan")
@@ -1039,6 +1064,91 @@ def api_scan(sid):
 def api_dns():
     ip = parse_ip(request.args.get("ip"))
     return jsonify(hostname=rdns(ip))
+
+
+# --------------------------------------------------------------------------- IP ranges
+
+def subnet_ranges(con, sid):
+    return [dict(r) for r in con.execute("SELECT * FROM ip_ranges WHERE subnet_id=? ORDER BY start_key", (sid,))]
+
+
+def get_range(rid, con):
+    row = con.execute("SELECT * FROM ip_ranges WHERE id=?", (rid,)).fetchone()
+    if not row:
+        raise ApiError("IP-Bereich nicht gefunden", 404)
+    return dict(row)
+
+
+def range_hosts(net, rng):
+    """Usable addresses of an IP range, following the same rules as net.hosts()."""
+    first, last = ipaddress.ip_address(rng["first_ip"]), ipaddress.ip_address(rng["last_ip"])
+    for i in range(int(last) - int(first) + 1):
+        ip = first + i
+        if is_system_addr(ip, net) or (net.version == 6 and net.prefixlen < 127 and ip == net.network_address):
+            continue
+        yield ip
+
+
+def _range_label(r):
+    return f"IP-Bereich „{r['name']}“ ({r['first_ip']} – {r['last_ip']})"
+
+
+def _range_payload(con, d, sub, rid=None):
+    net = ipaddress.ip_network(sub["cidr"])
+    first, last = parse_ip(d.get("first_ip")), parse_ip(d.get("last_ip"))
+    for ip in (first, last):
+        if ip not in net:
+            raise ApiError(f"{ip} liegt nicht in {net}")
+    if first > last:
+        raise ApiError("„Von“ darf nicht hinter „Bis“ liegen")
+    name = field(d, "name", 100, "Name")
+    if not name:
+        raise ApiError("Name fehlt")
+    color = field(d, "color", 20, "Farbe")
+    if color not in RANGE_COLORS:
+        raise ApiError("Ungültige Farbe")
+    p = {"first_ip": str(first), "last_ip": str(last), "start_key": ip_key(first), "end_key": ip_key(last),
+         "name": name, "color": color}
+    other = con.execute(
+        "SELECT * FROM ip_ranges WHERE subnet_id=? AND start_key<=? AND end_key>=? AND id IS NOT ? ORDER BY start_key",
+        (sub["id"], p["end_key"], p["start_key"], rid),
+    ).fetchone()
+    if other:
+        raise ApiError(f"Überschneidung mit {_range_label(other)}")
+    return p
+
+
+@app.post("/api/subnets/<int:sid>/ranges")
+@require("editor")
+def api_range_create(sid):
+    con = db()
+    p = _range_payload(con, body(), get_subnet(sid, con))
+    cur = con.execute(f"INSERT INTO ip_ranges(subnet_id, {', '.join(p)}) VALUES(?{',?' * len(p)})", (sid, *p.values()))
+    log("create", "range", cur.lastrowid, f"{_range_label(p)} angelegt")
+    con.commit()
+    return jsonify(ok=True, id=cur.lastrowid)
+
+
+@app.put("/api/ranges/<int:rid>")
+@require("editor")
+def api_range_update(rid):
+    con = db()
+    p = _range_payload(con, body(), get_subnet(get_range(rid, con)["subnet_id"], con), rid)
+    con.execute(f"UPDATE ip_ranges SET {', '.join(k + '=?' for k in p)} WHERE id=?", (*p.values(), rid))
+    log("update", "range", rid, f"{_range_label(p)} geändert")
+    con.commit()
+    return jsonify(ok=True)
+
+
+@app.delete("/api/ranges/<int:rid>")
+@require("editor")
+def api_range_delete(rid):
+    con = db()
+    old = get_range(rid, con)
+    con.execute("DELETE FROM ip_ranges WHERE id=?", (rid,))
+    log("delete", "range", rid, f"{_range_label(old)} gelöscht")
+    con.commit()
+    return jsonify(ok=True)
 
 
 # --------------------------------------------------------------------------- Addresses
@@ -1543,6 +1653,7 @@ BACKUP_TABLES = {
                 "created_at", "updated_at"],
     "addresses": ["id", "subnet_id", "ip", "hostname", "description", "mac", "owner", "device_type", "status",
                   "note", "last_seen", "created_at", "updated_at", "updated_by"],
+    "ip_ranges": ["id", "subnet_id", "first_ip", "last_ip", "name", "color"],
 }
 
 
@@ -1585,7 +1696,7 @@ def api_restore():
     make_backup(force_name=f"pre-restore-{datetime.datetime.now():%Y%m%d-%H%M%S}.db")
     try:
         con.execute("BEGIN")
-        for t in ("addresses", "subnets", "vlans", "sections", "scans"):
+        for t in ("addresses", "ip_ranges", "subnets", "vlans", "sections", "scans"):
             con.execute(f"DELETE FROM {t}")
         for sct in d.get("sections") or []:
             con.execute("INSERT INTO sections(id, name, description, sort) VALUES(?,?,?,?)",
@@ -1611,13 +1722,18 @@ def api_restore():
                  a.get("description") or "", a.get("mac") or "", a.get("owner") or "", a.get("device_type") or "",
                  a.get("status") if a.get("status") in STATUSES else "active", a.get("note") or "",
                  a.get("last_seen"), a.get("created_at"), a.get("updated_at"), a.get("updated_by")))
+        for r in d.get("ip_ranges") or []:  # missing in backups made before IP ranges existed
+            sub = get_subnet(int(r["subnet_id"]), con)
+            p = _range_payload(con, r, sub)
+            con.execute(f"INSERT INTO ip_ranges(id, subnet_id, {', '.join(p)}) VALUES(?,?{',?' * len(p)})",
+                        (int(r["id"]), sub["id"], *p.values()))
         if not con.execute("SELECT 1 FROM sections LIMIT 1").fetchone():
             con.execute("INSERT INTO sections(name) VALUES('Standard')")
         log("restore", "backup", None,
             f"Sicherung vom {d.get('created', '?')} wiederhergestellt: {len(d.get('subnets') or [])} Subnetze, "
-            f"{len(d.get('addresses') or [])} Adressen")
+            f"{len(d.get('addresses') or [])} Adressen, {len(d.get('ip_ranges') or [])} IP-Bereiche")
         con.commit()
-    except (KeyError, TypeError, ValueError, sqlite3.IntegrityError) as e:
+    except (ApiError, KeyError, TypeError, ValueError, sqlite3.IntegrityError) as e:
         con.rollback()
         raise ApiError(f"Wiederherstellung fehlgeschlagen, nichts wurde geändert: {e}")
     return jsonify(ok=True)
