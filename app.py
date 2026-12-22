@@ -7,7 +7,7 @@ Development:   python app.py run
 Production:    gunicorn -w 2 --threads 4 --preload -b 127.0.0.1:8088 app:app
 """
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 
 import argparse
 import bisect
@@ -1464,13 +1464,24 @@ EXPORT_COLS = [
     ("Zuletzt online", "last_seen", 20), ("Geändert am", "updated_at", 20), ("Geändert von", "updated_by", 14),
 ]
 STATUS_FILLS = {"Aktiv": "D1FAE5", "Reserviert": "FEF3C7", "DHCP": "DBEAFE", "Offline": "E5E7EB", "frei": None}
+with open(os.path.join(STATIC_DIR, "en.json"), encoding="utf-8") as _f:
+    EN = json.load(_f)["ui"]  # German text -> English, shared with the web UI
+
+
+def _english():
+    return request.args.get("lang") == "en"
+
+
+def tr(text):
+    """Export text in the language of the UI (?lang=en), German is the source language."""
+    return EN.get(text, text) if _english() else text
 
 
 def _fmt_ts(v):
     if not v:
         return ""
     try:
-        return datetime.datetime.fromisoformat(v).strftime("%d.%m.%Y %H:%M")
+        return datetime.datetime.fromisoformat(v).strftime("%Y-%m-%d %H:%M" if _english() else "%d.%m.%Y %H:%M")
     except ValueError:
         return v
 
@@ -1497,7 +1508,7 @@ def export_rows(con, sub, subs_by_id, own_only, include_free):
             "_key": a["ip_key"], "section_name": sub["section_name"], "cidr": owner_sub["cidr"],
             "subnet_name": owner_sub["name"], "vlan": _vlan_label(owner_sub), "ip": a["ip"],
             "hostname": a["hostname"], "description": a["description"], "mac": a["mac"], "owner": a["owner"],
-            "device_type": a["device_type"], "status_label": STATUSES.get(a["status"], a["status"]),
+            "device_type": a["device_type"], "status_label": tr(STATUSES.get(a["status"], a["status"])),
             "note": a["note"], "last_seen": _fmt_ts(a["last_seen"]), "updated_at": _fmt_ts(a["updated_at"]),
             "updated_by": a["updated_by"] or "",
         })
@@ -1514,7 +1525,7 @@ def export_rows(con, sub, subs_by_id, own_only, include_free):
             rows.append({
                 "_key": ip_key(h), "section_name": sub["section_name"], "cidr": sub["cidr"],
                 "subnet_name": sub["name"], "vlan": _vlan_label(sub), "ip": hs,
-                "description": "Gateway (nicht erfasst)" if hs == sub["gateway"] else "", "status_label": "frei",
+                "description": tr("Gateway (nicht erfasst)") if hs == sub["gateway"] else "", "status_label": tr("frei"),
             })
         rows.sort(key=lambda r: r["_key"])
     return rows
@@ -1530,7 +1541,7 @@ def csv_response(rows, filename):
     buf = io.StringIO()
     buf.write("\ufeff")  # BOM so Excel detects UTF-8
     w = csv.writer(buf, delimiter=sep, lineterminator="\r\n")
-    w.writerow([c[0] for c in EXPORT_COLS])
+    w.writerow([tr(c[0]) for c in EXPORT_COLS])
     for r in rows:
         w.writerow([csv_safe(r.get(c[1], "")) for c in EXPORT_COLS])
     return Response(buf.getvalue().encode("utf-8"), mimetype="text/csv; charset=utf-8",
@@ -1563,12 +1574,13 @@ def _xlsx_write_table(ws, headers, rows, widths, tname, status_col=None):
         ws.auto_filter.ref = f"A1:{last}"
     if status_col is not None:
         grey = Font(color="9CA3AF")
+        fills = {tr(k): v for k, v in STATUS_FILLS.items()}
         for row in ws.iter_rows(min_row=2, min_col=1, max_col=len(headers)):
             st = row[status_col].value
-            color = STATUS_FILLS.get(st)
+            color = fills.get(st)
             if color:
                 row[status_col].fill = PatternFill("solid", fgColor=color)
-            elif st == "frei":
+            elif st == tr("frei"):
                 for c in row:
                     c.font = grey
 
@@ -1576,14 +1588,14 @@ def _xlsx_write_table(ws, headers, rows, widths, tname, status_col=None):
 def xlsx_response(sheets, overview, filename):
     wb = openpyxl.Workbook()
     ws = wb.active
-    ws.title = "Übersicht"
+    ws.title = tr("Übersicht")
     ov_headers = ["Bereich", "Subnetz", "Name", "VLAN", "Gateway", "Standort", "Beschreibung", "Belegt", "Nutzbar", "Auslastung"]
     ov_rows = [[s["section_name"], s["cidr"], s["name"], _vlan_label(s), s["gateway"], s["location"], s["description"],
                 s["used"], int(s["capacity"]) if s["version"] == 4 else s["capacity"], s["usage"] / 100] for s in overview]
-    _xlsx_write_table(ws, ov_headers, ov_rows, [14, 20, 22, 16, 15, 16, 36, 9, 10, 11], "Uebersicht")
+    _xlsx_write_table(ws, [tr(h) for h in ov_headers], ov_rows, [14, 20, 22, 16, 15, 16, 36, 9, 10, 11], "Uebersicht")
     for row in ws.iter_rows(min_row=2, min_col=10, max_col=10):
         row[0].number_format = "0.0%"
-    used_titles = {"Übersicht"}
+    used_titles = {ws.title}
     status_idx = [c[1] for c in EXPORT_COLS].index("status_label")
     for n, (title, rows) in enumerate(sheets, start=1):
         base = re.sub(r"[\[\]:*?/\\]", "_", title)[:31] or f"Netz{n}"
@@ -1595,7 +1607,7 @@ def xlsx_response(sheets, overview, filename):
         used_titles.add(t)
         sh = wb.create_sheet(t)
         data = [[r.get(c[1], "") or "" for c in EXPORT_COLS] for r in rows]
-        _xlsx_write_table(sh, [c[0] for c in EXPORT_COLS], data, [c[2] for c in EXPORT_COLS], f"Netz{n}", status_idx)
+        _xlsx_write_table(sh, [tr(c[0]) for c in EXPORT_COLS], data, [c[2] for c in EXPORT_COLS], f"Netz{n}", status_idx)
     bio = io.BytesIO()
     wb.save(bio)
     bio.seek(0)
@@ -1639,9 +1651,9 @@ def api_export_all():
         if not HAVE_XLSX:
             raise ApiError("Excel-Export nicht verfügbar (Python-Paket openpyxl fehlt)")
         sheets = [(s["cidr"].replace("/", "_") + (f" {s['name']}" if s["name"] else ""), rows) for s, rows in per]
-        return xlsx_response(sheets, subs, f"ipam_komplett_{stamp}.xlsx")
+        return xlsx_response(sheets, subs, f"ipam_{tr('komplett')}_{stamp}.xlsx")
     allrows = [r for _, rows in per for r in rows]
-    return csv_response(allrows, f"ipam_komplett_{stamp}.csv")
+    return csv_response(allrows, f"ipam_{tr('komplett')}_{stamp}.csv")
 
 
 # --------------------------------------------------------------------------- Backup / Restore

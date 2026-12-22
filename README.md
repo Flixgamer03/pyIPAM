@@ -12,7 +12,7 @@ Python (Flask) + SQLite, a single backend file, no external CDNs (works fully of
 
 ![Subnet view](docs/subnet-dark.png)
 
-> The web interface is currently in German. May add button to switch between DE and EN in the future
+> The web interface is available in German and English. German is the default; switch on the sign-in page or in the account menu at the bottom left.
 
 ## Features
 
