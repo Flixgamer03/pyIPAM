@@ -440,7 +440,7 @@ table.t { width: 100%; border-collapse: collapse; font-size: 13.5px; }
   position: absolute; right: 0; top: calc(100% + 6px); z-index: 50; min-width: 240px; padding: 6px;
   background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-lg);
 }
-.dd-menu.up { top: auto; bottom: calc(100% + 6px); left: 0; right: auto; }
+.dd-menu.up { top: auto; bottom: calc(100% + 6px); } /* right-aligned like the others, so it stays inside the sidebar */
 .dd-menu button, .dd-menu a {
   display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 0; background: none; border-radius: 8px;
   text-align: left; cursor: pointer; color: var(--text); text-decoration: none !important; font-size: 13.5px;
@@ -448,7 +448,7 @@ table.t { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .dd-menu button:hover, .dd-menu a:hover { background: var(--surface-3); }
 .dd-menu .danger { color: var(--danger); }
 .dd-menu hr { border: 0; border-top: 1px solid var(--border); margin: 6px 4px; }
-.dd-menu .lbl { padding: 6px 10px 2px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); }
+.dd-menu .lbl { padding: 6px 10px 2px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); overflow-wrap: anywhere; }
 .dd-menu small { margin-left: auto; color: var(--faint); font-size: 11.5px; }
 
 /* ------------------------------------------------------------------ Modal */
