@@ -1,0 +1,159 @@
+/* Only the floating chrome changes material. Keep the backdrop on a sibling
+   of the search/menu controls so it cannot clip or filter their popups. */
+@media screen {
+  :root[data-glass] {
+    --glass-tint: rgb(255 255 255 / 72%);
+    --glass-clear: rgb(255 255 255 / 48%);
+    --glass-ink: #383f42;
+    --glass-line: #18202218;
+    --glass-light: #fff;
+    --glass-edge: #ffffff70;
+    --glass-shade: #20282b18;
+    --glass-lift: 0 2px 4px #1821220b, 0 9px 24px #18212212;
+    --glass-steel: #c6ced0;
+    --glass-spring: cubic-bezier(.22, 1.18, .34, 1);
+    scroll-padding-top: 84px;
+  }
+  :root[data-glass][data-theme="dark"] {
+    --glass-tint: rgb(28 31 33 / 79%);
+    --glass-clear: rgb(28 31 33 / 56%);
+    --glass-ink: #d3d9d9;
+    --glass-line: #0007;
+    --glass-light: #ffffff91;
+    --glass-edge: #ffffff19;
+    --glass-shade: #0005;
+    --glass-lift: 0 2px 4px #0002, 0 10px 24px #0003;
+    --glass-steel: #43494b;
+  }
+
+  /* Static graphite behind the navigation, fading into the page. */
+  [data-glass] .shell {
+    background: linear-gradient(116deg, var(--glass-steel), transparent 38%) no-repeat;
+    background-size: 940px 100vh;
+  }
+  [data-glass] .sidebar {
+    margin: 12px 0 12px 12px; top: 12px; height: calc(100dvh - 24px);
+    border-radius: 22px; background: none; border: 0;
+  }
+  [data-glass] .topbar {
+    top: 12px; margin: 12px 32px 0; padding: 10px; border-radius: 21px;
+    background: none; border: 0;
+  }
+  [data-glass] :is(.sidebar, .topbar)::before,
+  [data-glass] :is(.sidebar, .topbar)::after {
+    content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; border-radius: inherit;
+  }
+  [data-glass] :is(.sidebar, .topbar, .dd-menu, .search-results, .modal) { --muted: var(--glass-ink); }
+  [data-glass] :is(.sidebar, .topbar)::before,
+  [data-glass] :is(.dd-menu, .search-results, .modal, .toast:not(.err)) {
+    background: var(--glass-fill, var(--surface)); color: var(--text);
+    -webkit-backdrop-filter: var(--glass-filter, none);
+    backdrop-filter: var(--glass-filter, none);
+    border: 1px solid var(--glass-edge); border-top-color: var(--glass-light);
+    box-shadow: inset 0 1px 3px #ffffff18, inset 0 -2px 5px var(--glass-shade),
+      0 0 0 1px var(--glass-line), var(--glass-lift);
+  }
+  /* Raking light catches opposite corners, disappearing along the sides. */
+  [data-glass] :is(.sidebar, .topbar)::after {
+    padding: 1px;
+    background: linear-gradient(135deg, var(--glass-light), transparent 24% 72%, var(--glass-light));
+    mask: linear-gradient(black 0 0) content-box, linear-gradient(black 0 0);
+    mask-composite: exclude;
+  }
+  [data-glass] .topbar :is(input, .btn) { border-radius: 11px; }
+  [data-glass] .search input { background: color-mix(in srgb, var(--surface) 85%, transparent); }
+  [data-glass] .nav a, [data-glass] .tree-item { border-radius: 10px; }
+  [data-glass] .dd-menu, [data-glass] .search-results {
+    border-radius: 17px; transform-origin: top right;
+    animation: glass-open .22s var(--glass-spring);
+  }
+  [data-glass] .dd-menu.up { transform-origin: bottom right; }
+  [data-glass] .side-foot .dd-menu { width: 220px; }
+  [data-glass] .topbar .dd-menu { top: calc(100% + 18px); }
+  [data-glass] .search-results { top: 54px; transform-origin: top left; }
+  [data-glass] :is(.dd-menu, .search-results) :is(a, button) { border-radius: 8px; }
+  [data-glass] .dd-menu [aria-pressed] svg:last-child { margin-left: auto; }
+  [data-glass] .dd-menu .danger { color: #820f09; }
+  [data-glass][data-theme="dark"] .dd-menu .danger { color: #ffbcb6; }
+  [data-glass] .modal { border-radius: 24px; }
+  [data-glass] .toast { border-radius: 14px; }
+
+  @supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+    :root[data-glass] {
+      --glass-fill: var(--glass-tint);
+      --glass-filter: blur(8px) saturate(1.35);
+    }
+    /* Only the strip around the opaque controls can afford less tint. */
+    [data-glass] .topbar::before { --glass-fill: var(--glass-clear); }
+    /* Some engines parse URL filters but drop the whole backdrop when
+       compositing them. Keep the plain blur in Gecko and WebKit. */
+    @supports (backdrop-filter: url("#glass-edge") blur(3px)) and (not (-moz-appearance: none)) and (not (font: -apple-system-body)) {
+      [data-glass] .topbar::before, [data-glass] :is(.dd-menu, .search-results) {
+        --glass-filter: blur(4px) saturate(1.6) url("#glass-edge");
+      }
+    }
+  }
+
+  /* Keep large forms solid and avoid sampling another translucent panel. */
+  [data-glass] .modal:not(.sm),
+  [data-glass] .sidebar:has(.dd-menu)::before,
+  [data-glass] .nav-open .topbar::before,
+  [data-glass] .modal:has(~ .modal[open]),
+  [data-glass] #modal-root:has(.modal[open]) ~ #toasts {
+    --glass-fill: var(--surface); --glass-filter: none;
+  }
+  @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+    :root[data-glass], [data-glass] .topbar::before, [data-glass] :is(.dd-menu, .search-results) {
+      --glass-fill: var(--surface); --glass-filter: none;
+    }
+    [data-glass] .shell { background: var(--bg); }
+    [data-glass] .search input { background: var(--surface); }
+  }
+
+  @media (max-width: 1000px) {
+    [data-glass] .sidebar { margin: 0; left: 8px; top: 8px; height: calc(100dvh - 16px); box-shadow: none; }
+    [data-glass] .shell:not(.nav-open) .sidebar { transform: translateX(calc(-100% - 24px)); }
+    [data-glass] .topbar { top: 8px; margin: 8px 12px 0; padding: 8px; border-radius: 19px; }
+    [data-glass] .search-results { top: 52px; }
+  }
+  @media (max-width: 760px) {
+    [data-glass] .search-results { top: 72px; }
+  }
+
+  @keyframes glass-open { from { opacity: 0; transform: scale(.93); } }
+  @supports selector(:has(*)) {
+    [data-glass] .nav { position: relative; }
+    [data-glass] .nav a.active { box-shadow: none; }
+    [data-glass] .nav::before {
+      content: ""; position: absolute; top: 16px; left: 12px;
+      width: 4px; height: 20px; border-radius: 2px; background: var(--accent);
+      opacity: 0; transition: transform .24s var(--glass-spring), opacity .12s;
+    }
+    [data-glass] .nav:has(.active)::before { opacity: 1; }
+    [data-glass] .nav:has(:nth-child(2).active)::before { transform: translateY(calc(1.45em + 20px)); }
+    [data-glass] .nav:has(:nth-child(3).active)::before { transform: translateY(calc(2.9em + 40px)); }
+    [data-glass] .nav:has(:nth-child(4).active)::before { transform: translateY(calc(4.35em + 60px)); }
+
+    [data-glass] .segmented.status {
+      position: relative; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+      border-radius: 13px; background: var(--surface-3);
+    }
+    [data-glass] .status input:checked + span { background: none; animation: none; box-shadow: none; }
+    [data-glass] .status::before {
+      content: ""; position: absolute; inset: 4px auto auto 4px;
+      width: calc(25% - 5px); height: calc(100% - 8px); border-radius: 9px;
+      background: linear-gradient(160deg, var(--glass-edge), transparent 60%), var(--surface);
+      box-shadow: inset 0 1px var(--glass-light), inset 0 -1px 3px var(--glass-shade), 0 1px 4px #0003;
+      transition: transform .24s var(--glass-spring);
+    }
+    [data-glass] .status:has(:nth-child(2) > :checked)::before { transform: translateX(calc(100% + 4px)); }
+    [data-glass] .status:has(:nth-child(3) > :checked)::before { transform: translateX(calc(200% + 8px)); }
+    [data-glass] .status:has(:nth-child(4) > :checked)::before { transform: translateX(calc(300% + 12px)); }
+    @media (max-width: 760px) {
+      [data-glass] .segmented.status { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      [data-glass] .status::before { width: calc(50% - 6px); height: calc(50% - 6px); }
+      [data-glass] .status:has(:nth-child(3) > :checked)::before { transform: translateY(calc(100% + 4px)); }
+      [data-glass] .status:has(:nth-child(4) > :checked)::before { transform: translate(calc(100% + 4px), calc(100% + 4px)); }
+    }
+  }
+}

@@ -7,7 +7,7 @@ Development:   python app.py run
 Production:    gunicorn -w 2 --threads 4 --preload -b 127.0.0.1:8088 app:app
 """
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 
 import argparse
 import bisect

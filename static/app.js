@@ -51,7 +51,8 @@
   function switchLang() { save('ipam.lang', lang === 'en' ? 'de' : 'en'); location.reload(); }
   const exportUrl = (path) => `api/export/${path}${lang === 'en' ? `${path.includes('?') ? '&' : '?'}lang=en` : ''}`;
 
-  const roleLabels = () => ({ admin: 'Administrator', editor: tr('Bearbeiter'), viewer: tr('Nur lesen') });
+  const roleLabels = () => ({ admin: tr('Administrator'), editor: tr('Bearbeiter'), viewer: tr('Nur lesen') });
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const STATUS_COLOR = { active: 'var(--st-active)', reserved: 'var(--st-reserved)', dhcp: 'var(--st-dhcp)', offline: 'var(--st-offline)' };
   const canEdit = () => state.user && (state.user.role === 'admin' || state.user.role === 'editor');
   const isAdmin = () => state.user && state.user.role === 'admin';
@@ -65,6 +66,7 @@
     sliders: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
     logout: '<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="m10 17-5-5 5-5"/><path d="M5 12h11"/>',
     moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/>',
+    glass: '<rect x="3" y="3" width="18" height="18" rx="6"/><path d="M7 10q0-3 3-3m4 10q3 0 3-3"/>',
     sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
     download: '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>',
     upload: '<path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M5 21h14"/>',
@@ -83,7 +85,7 @@
     users: '<circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0"/><path d="M16 4a4 4 0 0 1 0 8M22 21a7 7 0 0 0-4-6.3"/>',
     db: '<ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/><path d="M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/>',
     folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
-    wand: '<path d="m15 4 1 2 2 1-2 1-1 2-1-2-2-1 2-1Z"/><path d="M4 20 13 11"/>',
+    next: '<path d="M4 12h14m-6-6 6 6-6 6m9-14v16"/>',
     file: '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6"/>',
     sheet: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18"/>',
     alert: '<path d="M12 3 2 20h20L12 3Z"/><path d="M12 10v4M12 17h.01"/>',
@@ -157,7 +159,7 @@
       if (box.matches(':popover-open')) box.hidePopover();
       box.showPopover();
     }
-    setTimeout(() => { el.style.transition = 'opacity .3s'; el.style.opacity = '0'; }, type === 'err' ? 5000 : 2600);
+    setTimeout(() => { el.style.opacity = '0'; }, type === 'err' ? 5000 : 2600);
     setTimeout(() => el.remove(), type === 'err' ? 5400 : 3000);
   }
 
@@ -177,8 +179,17 @@
       <button type="button" class="btn ghost icon sm x" data-close title="${tr('Schließen')}">${icon('x')}</button></div>${body}`;
     $('#modal-root').appendChild(el);
     const m = { el, close: () => el.close() };
-    el.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) el.close(); });
-    el.addEventListener('close', () => { el.remove(); onClose && onClose(); });
+    // A click beside the dialog closes it. It has to start there too: selecting text can end outside.
+    const beside = (e) => { const r = el.getBoundingClientRect(); return e.target === el && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom); };
+    let typed = false;
+    let started = false;
+    el.addEventListener('input', () => { typed = true; });
+    el.addEventListener('pointerdown', (e) => { started = beside(e); });
+    el.addEventListener('click', async (e) => {
+      if (e.target.closest('[data-close]')) el.close();
+      else if (started && beside(e) && (!typed || await confirmBox({ title: tr('Eingaben verwerfen?'), text: tr('Du hast etwas eingetragen, das noch nicht gespeichert ist.'), ok: tr('Verwerfen') }))) el.close();
+    });
+    el.addEventListener('close', () => { setTimeout(() => el.remove(), 140); onClose && onClose(); }); // stays for the fade out
     linkLabels(el);
     onMount && onMount(m);
     el.showModal();
@@ -219,7 +230,7 @@
     return new Promise((resolve) => {
       let done = false;
       formModal({
-        title, size: 'sm', fields: `<p style="margin:0 0 6px;color:var(--text-2)">${text}</p>`, submit: ok, danger,
+        title, size: 'sm', fields: `<p style="margin:0 0 8px;color:var(--text-2)">${text}</p>`, submit: ok, danger,
         onSubmit: () => { done = true; resolve(true); },
         onClose: () => { if (!done) resolve(false); },
       });
@@ -240,7 +251,7 @@
   }
 
   function infoModal(title, html) {
-    openModal({ title, size: 'sm', body: `<div class="modal-body">${html}</div><div class="modal-foot"><button class="btn primary" data-close>OK</button></div>` });
+    openModal({ title, size: 'sm', body: `<div class="modal-body">${html}</div><div class="modal-foot"><button class="btn primary" data-close>${tr('OK')}</button></div>` });
   }
 
   function closeMenus() { $$('.dd-menu').forEach((m) => m.remove()); }
@@ -255,7 +266,8 @@
       if (it.lbl) return `<div class="lbl">${esc(it.lbl)}</div>`;
       const inner = `${icon(it.icon || 'file')}<span>${esc(it.label)}</span>${it.small ? `<small>${esc(it.small)}</small>` : ''}`;
       if (it.href) return `<a href="${esc(it.href)}" ${it.download ? 'download' : ''} data-i="${i}">${inner}</a>`;
-      return `<button type="button" data-i="${i}" class="${it.danger ? 'danger' : ''}">${inner}</button>`;
+      const pressed = it.pressed == null ? '' : ` aria-pressed="${it.pressed}"`;
+      return `<button type="button" data-i="${i}" class="${it.danger ? 'danger' : ''}"${pressed}>${inner}${it.pressed ? icon('check') : ''}</button>`;
     }).join('');
     const list = items.filter(Boolean);
     m.addEventListener('click', (e) => {
@@ -266,6 +278,14 @@
       setTimeout(closeMenus, 0);
     });
     anchor.parentElement.appendChild(m);
+    const rect = m.getBoundingClientRect();
+    const trigger = anchor.getBoundingClientRect();
+    const above = opts.up || (rect.bottom > innerHeight && trigger.top > innerHeight - trigger.bottom);
+    m.classList.toggle('up', !!above);
+    m.style.maxHeight = `${(above ? trigger.top : innerHeight - trigger.bottom) - 16}px`;
+    // Measure the full width even while the menu scales from its right edge.
+    const left = m.getBoundingClientRect().right - m.offsetWidth;
+    if (left < 8) m.style.right = `${left - 8}px`;
   }
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.dd')) closeMenus();
@@ -289,7 +309,7 @@
     try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch { return new TextDecoder('windows-1252').decode(buf); }
   }
 
-  function setTitle(t) { document.title = t ? `${t} · IPAM` : 'IPAM'; }
+  function setTitle(t) { document.title = t ? `${t} · pyIPAM` : 'pyIPAM'; }
 
   // ================================================================== Boot & login
   const appEl = $('#app');
@@ -311,18 +331,19 @@
   }
 
   function renderAuth(setup) {
+    stopRack?.();
     setTitle(setup ? tr('Einrichtung') : tr('Anmelden'));
     appEl.innerHTML = `<div class="auth"><form class="auth-card" id="auth-form" novalidate>
-      <img class="logo" src="static/favicon.svg" alt="">
-      <h1>${setup ? tr('Willkommen bei IPAM') : tr('Anmelden')}</h1>
-      <p>${setup ? tr('Lege den ersten Administrator an. Der Zugang wird lokal gespeichert und funktioniert unabhängig von SSO.') : tr('Melde dich mit deinem lokalen Konto an.')}</p>
+      <div class="brand"><img class="logo" src="static/favicon.svg?v=${esc(state.version)}" alt="">pyIPAM</div>
+      <h1>${setup ? tr('pyIPAM einrichten') : tr('Anmelden')}</h1>
+      <p>${setup ? tr('Lege den ersten Administrator an. Der Zugang wird lokal gespeichert und funktioniert unabhängig von SSO.') : tr('Verwende dein lokales Konto')}</p>
       <div class="err hidden"></div>
       <div class="field"><label>${tr('Benutzername')}</label><input class="input" name="username" autocomplete="username" required ${setup ? 'value="admin"' : ''}></div>
       <div class="field"><label>${tr('Passwort')}</label><input class="input" type="password" name="password" autocomplete="${setup ? 'new-password' : 'current-password'}" required></div>
-      ${setup ? `<div class="field"><label>${tr('Passwort wiederholen')}</label><input class="input" type="password" name="password2" autocomplete="new-password" required><span class="hint">${tr('Mindestens 8 Zeichen.')}</span></div>` : ''}
+      ${setup ? `<div class="field"><label>${tr('Passwort wiederholen')}</label><input class="input" type="password" name="password2" autocomplete="new-password" required><span class="hint">${tr('Mindestens 8 Zeichen')}</span></div>` : ''}
       <button class="btn primary" type="submit">${setup ? tr('Admin anlegen & starten') : tr('Anmelden')}</button>
-      <div class="auth-foot">pyIPAM v${esc(state.version)} · <a href="#" id="lang-link">${otherLang}</a></div>
-    </form></div>`;
+      <div class="auth-foot"><span>v${esc(state.version)}</span><a href="#" id="lang-link">${icon('globe')} ${otherLang}</a></div>
+    </form><img class="lead" src="static/plug.svg?v=${esc(state.version)}" alt=""></div>`;
     $('#lang-link').addEventListener('click', (e) => { e.preventDefault(); switchLang(); });
     const f = $('#auth-form');
     linkLabels(f);
@@ -345,6 +366,8 @@
       } catch (ex) {
         err.textContent = ex.message;
         err.classList.remove('hidden');
+        const plug = $('.lead');
+        plug.classList.remove('refused'); void plug.offsetWidth; plug.classList.add('refused');
         f.password.select();
       } finally { btn.disabled = false; }
     });
@@ -361,14 +384,15 @@
 
   // ================================================================== Shell
   function renderShell() {
+    stopRack?.();
     const u = state.user;
     const theme = document.documentElement.getAttribute('data-theme');
     appEl.innerHTML = `<div class="shell" id="shell">
       <aside class="sidebar">
-        <div class="brand"><img class="logo" src="static/favicon.svg" alt=""> IPAM <small>v${esc(state.version)}</small></div>
+        <div class="brand"><img class="logo" src="static/favicon.svg?v=${esc(state.version)}" alt=""> pyIPAM <small>v${esc(state.version)}</small></div>
         <nav class="nav" id="nav">
           <a href="#/" data-nav="dash">${icon('grid')} ${tr('Übersicht')}</a>
-          <a href="#/vlans" data-nav="vlans">${icon('layers')} VLANs</a>
+          <a href="#/vlans" data-nav="vlans">${icon('layers')} ${tr('VLANs')}</a>
           <a href="#/log" data-nav="log">${icon('clock')} ${tr('Änderungsprotokoll')}</a>
           ${canEdit() ? `<a href="#/admin" data-nav="admin">${icon('sliders')} ${tr('Verwaltung')}</a>` : ''}
         </nav>
@@ -384,25 +408,35 @@
       <div class="main">
         <header class="topbar">
           <button class="btn ghost icon menu-btn" id="menu-btn" title="${tr('Menü')}">${icon('menu')}</button>
-          <div class="search">${icon('search')}<input id="q" aria-label="${tr('Suche')}" placeholder="${tr('IP, Hostname, MAC oder Netz suchen…')}" autocomplete="off" spellcheck="false"><kbd>/</kbd>
+          <div class="search">${icon('search')}<input id="q" aria-label="${tr('Suche')}" placeholder="${tr('IP, Hostname, MAC oder Netz')}" autocomplete="off" spellcheck="false"><kbd>/</kbd>
             <div class="search-results hidden" id="qres"></div></div>
           <div class="spacer"></div>
-          <div class="dd"><button class="btn" id="export-all" title="Export">${icon('download')} <span class="long">Export</span></button></div>
+          <div class="dd"><button class="btn" id="export-all" title="${tr('Export')}">${icon('download')} <span class="long">${tr('Export')}</span></button></div>
         </header>
         <section class="view" id="view"></section>
       </div>
     </div>`;
 
     $('#theme-btn').addEventListener('click', (e) => {
-      const t = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
-      document.documentElement.setAttribute('data-theme', t);
+      const btn = e.currentTarget;
+      const root = document.documentElement;
+      const t = root.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+      const apply = () => { root.setAttribute('data-theme', t); btn.innerHTML = icon(t === 'dark' ? 'sun' : 'moon'); };
       try { localStorage.setItem('ipam.theme', t); } catch { /* ignore */ }
-      e.currentTarget.innerHTML = icon(t === 'dark' ? 'sun' : 'moon');
+      if (!document.startViewTransition || reduced.matches) { apply(); return; }
+      const r = btn.getBoundingClientRect(); // the new theme spreads from the button
+      root.style.setProperty('--x', `${r.x + r.width / 2}px`);
+      root.style.setProperty('--y', `${r.y + r.height / 2}px`);
+      document.startViewTransition(apply);
     });
     $('#user-menu').addEventListener('click', (e) => openMenu(e.currentTarget, [
       { lbl: u.username },
       { label: tr('Passwort ändern'), icon: 'key', onClick: passwordModal },
       { label: otherLang, icon: 'globe', onClick: switchLang },
+      { label: tr('Glas-Optik'), icon: 'glass', pressed: document.documentElement.hasAttribute('data-glass'), onClick: () => {
+        save('ipam.glass', document.documentElement.toggleAttribute('data-glass') ? 1 : 0);
+        $('#user-menu').focus();
+      } },
       { sep: true },
       { label: tr('Abmelden'), icon: 'logout', onClick: logout, danger: true },
     ], { up: true }));
@@ -417,7 +451,9 @@
       isAdmin() && { label: tr('JSON-Backup'), small: tr('wiederherstellbar'), icon: 'db', href: 'api/backup/json', download: true },
       isAdmin() && { label: tr('SQLite-Datenbank'), icon: 'db', href: 'api/backup/db', download: true },
     ]));
-    $('#menu-btn').addEventListener('click', () => $('#shell').classList.toggle('nav-open'));
+    $('#menu-btn').addEventListener('click', () => {
+      if ($('#shell').classList.toggle('nav-open')) $('#nav a').focus();
+    });
     $('#shell').addEventListener('click', (e) => { if (e.target.id === 'shell' || e.target.closest('.sidebar a')) $('#shell').classList.remove('nav-open'); });
     $('#tree').addEventListener('click', (e) => {
       const h = e.target.closest('.tree-sec-head');
@@ -425,17 +461,20 @@
       const id = h.dataset.sec;
       state.collapsed[id] = !state.collapsed[id];
       save('ipam.collapsed', state.collapsed);
+      h.setAttribute('aria-expanded', !state.collapsed[id]);
       h.parentElement.classList.toggle('collapsed', state.collapsed[id]);
+      h.parentElement.classList.add('toggled');
     });
 
     const view = $('#view');
     view.addEventListener('click', onViewClick);
     view.addEventListener('input', onViewInput);
     view.addEventListener('change', onViewChange);
-    view.addEventListener('mouseover', onTileHover);
+    view.addEventListener('mouseover', (e) => { const t = e.target.closest('.tile'); if (t || !e.target.closest('.panel')) showTile(t); });
+    view.addEventListener('mouseleave', () => showTile(null));
+    view.addEventListener('focusin', (e) => { if (e.target.matches('.tile:focus-visible')) showTile(e.target); });
+    view.addEventListener('focusout', (e) => { if (e.target.matches('.tile')) showTile(null); });
     view.addEventListener('keydown', onTileKey);
-    view.addEventListener('mousemove', moveTooltip);
-    view.addEventListener('mouseout', (e) => { if (e.target.closest('.tile')) $('#tooltip').hidden = true; });
     $('.sidebar').addEventListener('click', onViewClick);
     setupSearch();
   }
@@ -456,13 +495,13 @@
       const out = [];
       const walk = (pid, depth) => kids(pid).forEach((s) => {
         out.push(`<a class="tree-item depth-${Math.min(depth, 4)} ${s.id === activeId ? 'active' : ''}" href="#/subnet/${s.id}" title="${esc(s.cidr)} ${esc(s.name)}">
-          <span class="cidr">${esc(s.cidr)}</span><span class="pct">${s.version === 4 ? `${Math.round(s.usage)}%` : `${s.used}`}</span>
+          <span class="cidr">${esc(s.cidr)}</span><span class="pct">${s.version === 4 ? fmtPct(Math.round(s.usage)) : fmtNum(s.used)}</span>
           ${s.name ? `<span class="tname">${esc(s.name)}</span>` : ''}</a>`);
         walk(s.id, depth + 1);
       });
       walk(null, 0);
       return `<div class="tree-section ${state.collapsed[sec.id] ? 'collapsed' : ''}">
-        <button class="tree-sec-head" data-sec="${sec.id}">${icon('chev', 'chev')}${icon('folder')} ${esc(sec.name)}<span class="count">${items.length}</span></button>
+        <button class="tree-sec-head" aria-expanded="${!state.collapsed[sec.id]}" data-sec="${sec.id}">${icon('chev', 'chev')}${icon('folder')} ${esc(sec.name)}<span class="count">${items.length}</span></button>
         <div class="tree-items">${out.join('') || `<div class="tree-empty">${tr('Noch keine Subnetze')}</div>`}</div></div>`;
     }).join('');
     tree.innerHTML = html;
@@ -474,17 +513,22 @@
   }
 
   // ================================================================== Router
+  let freshTimer = null;
   async function route() {
+    stopRack?.();
     if (!state.user) return;
     page++;
+    clearTimeout(filterTimer);
+    clearTimeout(logState?.timer);
     $$('dialog').forEach((d) => d.close());
     const h = location.hash.replace(/^#/, '') || '/';
     const [path, qs] = h.split('?');
     const parts = path.split('/').filter(Boolean);
     const params = new URLSearchParams(qs || '');
     const view = $('#view');
-    $('#tooltip').hidden = true;
     closeMenus();
+    view.classList.add('fresh'); // entrances play once per page, not after every save
+    clearTimeout(freshTimer);
     try {
       if (!parts.length) { markNav('dash'); cur = null; await viewDashboard(); }
       else if (parts[0] === 'subnet') { await viewSubnet(Number(parts[1]), params); markNav('subnet'); }
@@ -495,7 +539,8 @@
     } catch (e) {
       view.innerHTML = `<div class="card"><div class="empty-state">${icon('alert')}<div>${esc(e.message)}</div><p><a href="#/">${tr('Zur Übersicht')}</a></p></div></div>`;
     }
-    window.scrollTo(0, 0);
+    if (!$('#addr-table .flash')) window.scrollTo(0, 0);
+    freshTimer = setTimeout(() => view.classList.remove('fresh'), 600);
   }
   window.addEventListener('hashchange', route);
 
@@ -508,39 +553,113 @@
     const view = $('#view');
     if (!d.subnet_count) {
       view.innerHTML = `<div class="card"><div class="welcome">
-        <img class="logo" src="static/favicon.svg" alt="" style="width:56px;height:56px;margin:0 auto">
-        <h2>${tr("Los geht's")}</h2><p>${!canEdit() ? tr('Noch sind keine Netze eingetragen.') : tr('Lege dein erstes Subnetz an, z. B. {net}. Danach kannst du Adressen direkt in der Belegungskarte per Klick erfassen.', { net: '<span class="mono">192.168.1.0/24</span>' })}</p>
+        <img class="logo" src="static/favicon.svg?v=${esc(state.version)}" alt="" style="width:56px;height:56px;margin:0 auto">
+        <h2>${tr("Los geht's")}</h2><p>${!canEdit() ? tr('Noch sind keine Netze eingetragen.') : tr('Lege dein erstes Subnetz an, z. B. {net}. Danach kannst du Adressen direkt in der Belegungskarte per Klick erfassen.', { net: '<span class="mono">192.0.2.0/24</span>' })}</p>
         ${canEdit() ? `<button class="btn primary" data-act="new-subnet">${icon('plus')} ${tr('Erstes Subnetz anlegen')}</button>` : ''}
       </div></div>`;
       return;
     }
     const pct = d.v4_capacity ? (d.v4_used * 100) / d.v4_capacity : 0;
     const total = d.address_count || 0;
+    const single = d.subnet_count === 1; // ranking one net against itself says nothing
     const stack = Object.keys(state.statuses).map((k) => (total ? `<i style="width:${(d.status[k] * 100) / total}%;background:${STATUS_COLOR[k]}"></i>` : '')).join('');
     view.innerHTML = `
-      <div class="page-head"><div class="titles"><div class="eyebrow">${tr('Hallo {name} 👋', { name: esc(state.user.username) })}</div><h1>${tr('Übersicht')}</h1></div>
+      <div class="page-head"><div class="titles"><h1>${tr('Übersicht')}</h1></div>
         <div class="actions">${canEdit() ? `<button class="btn primary" data-act="new-subnet">${icon('plus')} ${tr('Subnetz')}</button>` : ''}</div></div>
-      <div class="stats">
-        <div class="stat"><div class="k">${icon('network')} ${tr('Subnetze')}</div><div class="v">${fmtNum(d.subnet_count)}</div><div class="s">${tr(d.section_count === 1 ? 'in {n} Bereich' : 'in {n} Bereichen', { n: d.section_count })}</div></div>
-        <div class="stat"><div class="k">${icon('grid')} ${tr('Adressen')}</div><div class="v">${fmtNum(total)}</div><div class="s">${tr('{n} aktiv', { n: fmtNum(d.status.active || 0) })}</div></div>
-        <div class="stat"><div class="k">${icon('layers')} VLANs</div><div class="v">${fmtNum(d.vlan_count)}</div><div class="s"><a href="#/vlans">${tr('verwalten')}</a></div></div>
-        <div class="stat wide"><div class="k">${tr('IPv4-Auslastung (Endnetze)')}</div><div class="v">${fmtPct(pct.toFixed(1))}</div>
-          <div class="s">${tr('{n} von {max} nutzbaren Adressen', { n: fmtNum(d.v4_used), max: fmtNum(d.v4_capacity) })}</div><div class="bar ${barCls(pct)}"><i style="width:${Math.min(100, pct)}%"></i></div></div>
-      </div>
-      <div class="dash-grid">
-        <div class="card"><div class="card-head"><h2>${tr('Am stärksten ausgelastet')}</h2></div><div class="card-body flush">
-          ${d.top.map((s) => `<a class="util-row" href="#/subnet/${s.id}"><div><div class="mono">${esc(s.cidr)}</div><div class="muted" style="font-size:12.5px">${esc(s.name || s.section_name)}</div></div>
-            <div class="bar ${barCls(s.usage)}"><i style="width:${s.usage}%"></i></div><div class="pct">${fmtNum(s.used)} / ${capLabel(s)}</div></a>`).join('')}
-        </div></div>
-        <div>
-          <div class="card"><div class="card-head"><h2>${tr('Adressen nach Status')}</h2></div><div class="card-body">
-            <div class="bar stack" style="height:10px;margin-top:2px">${stack}</div>
-            <div class="status-legend">${Object.entries(state.statuses).map(([k, l]) => `<div><i style="background:${STATUS_COLOR[k]}"></i>${esc(l)}<b>${fmtNum(d.status[k] || 0)}</b></div>`).join('')}</div>
-          </div></div>
-          <div class="card"><div class="card-head"><h2>${tr('Letzte Änderungen')}</h2><span class="spacer"></span><a href="#/log">${tr('Alle anzeigen')}</a></div>
-            <ul class="feed">${d.recent.map(feedItem).join('') || `<li class="muted">${tr('Noch keine Änderungen')}</li>`}</ul></div>
+      <div class="overview">
+        <div class="totals">
+          <div class="k">${single ? esc(d.top[0].name || d.top[0].cidr) : tr('IPv4-Auslastung (Endnetze)')}</div>
+          <div class="usage">${fmtPct(pct.toFixed(1))}</div>
+          <div class="muted">${tr('{n} von {max} nutzbaren Adressen', { n: fmtNum(d.v4_used), max: fmtNum(d.v4_capacity) })}</div>
+          <h2>${tr('Adressen nach Status')}</h2>
+          <div class="bar stack">${stack}</div>
+          <div class="status-legend">${Object.entries(state.statuses).map(([k, l]) =>
+            `<div><i class="dot st-${k}"></i>${esc(l)}<b>${fmtNum(d.status[k] || 0)}</b></div>`).join('')}</div>
         </div>
+        ${single && d.top[0].version === 4 ? switchHTML(d.top[0]) : rackHTML(d.top)}
+      </div>
+      <div class="${single ? '' : 'dash-grid'}">
+        ${single ? '' : `<div class="card"><div class="card-head"><h2>${tr('Am stärksten ausgelastet')}</h2></div>
+          ${d.top.map((s) => `<a class="util-row" aria-label="${esc(s.cidr)} ${esc(s.name || s.section_name)}, ${fmtPct(s.usage)}, ${tr('{n} / {max} belegt', { n: fmtNum(s.used), max: capLabel(s) })}" href="#/subnet/${s.id}">
+            <div><div class="mono">${esc(s.cidr)}</div><div class="muted">${esc(s.name || s.section_name)}</div></div>
+            <div class="bar ${barCls(s.usage)}" title="${fmtPct(s.usage)}"><i style="width:${s.usage}%"></i></div><div class="pct">${fmtNum(s.used)} / ${capLabel(s)}</div></a>`).join('')}
+        </div>`}
+        <div class="card"><div class="card-head"><h2>${tr('Letzte Änderungen')}</h2><span class="spacer"></span><a href="#/log">${tr('Alle anzeigen')}</a></div>
+          <ul class="feed">${d.recent.slice(0, 6).map(feedItem).join('') || `<li class="muted">${tr('Noch keine Änderungen')}</li>`}</ul></div>
       </div>`;
+    const stage = $('.rack-stage');
+    const rows = $$('.util-row', view);
+    $$('.bay', stage).forEach((bay, i) => {
+      const row = rows[i];
+      const sync = () => bay.classList.toggle('selected', !!row?.matches(':hover, :focus-visible') || bay.matches(':hover'));
+      for (const event of ['pointerenter', 'pointerleave', 'focus', 'blur']) { row?.addEventListener(event, sync); bay.addEventListener(event, sync); }
+    });
+    observeRack(stage);
+    if ($('.ports', stage)) lightPorts($('.ports', stage), d.top[0]).catch(() => {}); // decoration, the figures are already there
+  }
+
+  // One net: a single device with a port per address. Larger nets share a port between neighbours.
+  const portCount = (net) => Math.min(256, 2 ** (32 - net.cidr.split('/')[1]));
+  function switchHTML(net) {
+    return `<div class="rack-stage" aria-hidden="true">
+      <div class="rack">
+        <div class="lid"></div><div class="side"></div>
+        <div class="bays"><a class="bay switch" tabindex="-1" href="#/subnet/${net.id}" style="--slot:0">
+          <span class="tag">${esc(net.cidr)}</span>
+          <span class="ports">${Array.from({ length: portCount(net) }, (_, i) => `<i style="--c:${i % 32}"></i>`).join('')}</span>
+        </a></div>
+      </div>
+    </div>`;
+  }
+
+  async function lightPorts(box, net) {
+    const { addresses } = await pageGet(`api/subnets/${net.id}`);
+    const [ip, prefix] = net.cidr.split('/');
+    const perPort = 2 ** (32 - prefix) / portCount(net);
+    addresses.forEach((a) => { box.children[Math.floor((ipToInt(a.ip) - ipToInt(ip)) / perPort)].className = a.status; });
+  }
+
+  // The segments are a usage gauge, not a sample of individual hosts.
+  function rackHTML(nets) {
+    return `<div class="rack-stage" aria-hidden="true">
+      <div class="rack">
+        <div class="lid"></div><div class="side"></div>
+        <div class="bays">${nets.slice(0, 6).map((s, i) => `
+          <a class="bay" tabindex="-1" href="#/subnet/${s.id}" style="--slot:${i}">
+            <span class="tag">${esc(s.cidr)}</span>
+            <span class="meter"><i style="width:${s.usage}%"></i></span>
+            <span class="reading">${fmtPct(s.usage)}</span>
+          </a>`).join('')}</div>
+      </div>
+    </div>`;
+  }
+
+  // Assemble once. Off screen, selection changes go straight to their final state.
+  let stopRack;
+  function observeRack(stage) {
+    if (!window.IntersectionObserver) return;
+    let first = true;
+    let visible = false;
+    function update() {
+      const active = visible && !document.hidden && !reduced.matches;
+      stage.classList.toggle('visible', active);
+      if (!active) stage.classList.remove('assembling');
+      else if (first) stage.classList.add('assembling');
+      first = false;
+    }
+    const observer = new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      update();
+    });
+    document.addEventListener('visibilitychange', update);
+    reduced.addEventListener('change', update);
+    observer.observe(stage);
+    stopRack = () => {
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', update);
+      reduced.removeEventListener('change', update);
+      stopRack = null;
+    };
   }
 
   function feedItem(r) {
@@ -558,13 +677,14 @@
 
   async function reloadSubnet() {
     if (!cur) return;
+    const previous = cur.d.addresses;
     cur.d = await pageGet(`api/subnets/${cur.id}`);
     cur.sel.clear();
-    renderSubnet();
+    renderSubnet(null, previous);
     refreshMeta();
   }
 
-  function renderSubnet(highlightIp) {
+  function renderSubnet(highlightIp, previous) {
     const { subnet: s, calc: c, children, parents, map_enabled: mapOn, scan } = cur.d;
     setTitle(s.cidr);
     const used = s.used;
@@ -584,32 +704,48 @@
         </div>
         <div class="actions">
           ${canEdit() ? `<button class="btn primary" data-act="add-address" title="${tr('Adresse manuell anlegen (Taste N)')}">${icon('plus')} ${tr('Adresse')}</button>` : ''}
-          ${canScan ? `<button class="btn" data-act="scan" id="scan-btn" title="${tr('Alle Hosts per Ping prüfen')}">${icon('radar')} Scan</button>` : ''}
-          <div class="dd"><button class="btn" data-act="export-menu">${icon('download')} Export</button></div>
+          ${canScan ? `<button class="btn" data-act="scan" id="scan-btn" title="${tr('Alle Hosts per Ping prüfen')}">${icon('radar')} ${tr('Scan')}</button>` : ''}
+          <div class="dd"><button class="btn" data-act="export-menu">${icon('download')} ${tr('Export')}</button></div>
           ${canEdit() ? `<div class="dd"><button class="btn icon" data-act="subnet-menu" title="${tr('Weitere Aktionen')}">${icon('more')}</button></div>` : ''}
         </div>
       </div>
 
-      <div class="stats">
+      <div class="stats details">
+        <button class="btn sm more-details" data-act="details" aria-expanded="false">${tr('Netzdetails')} ${icon('chev')}</button>
         <div class="stat wide"><div class="k">${tr('Belegung')}</div><div class="v">${fmtNum(used)} <span class="muted" style="font-size:14px;font-weight:500">${tr('von {n}', { n: capLabel(s) })}</span></div>
           <div class="s">${s.version === 4 ? tr('{free} frei · {pct} belegt', { free: fmtNum(free), pct: fmtPct(s.usage) }) : tr('IPv6-Netz')}</div>
           <div class="bar ${barCls(s.usage)}"><i style="width:${Math.max(s.usage, used ? 1 : 0)}%"></i></div></div>
         <div class="stat"><div class="k">${tr('Netzmaske')}</div><div class="v mono">${esc(c.netmask)}</div><div class="s">/${c.prefix}${c.wildcard !== '–' ? ` · Wildcard ${esc(c.wildcard)}` : ''}</div></div>
-        <div class="stat"><div class="k">Gateway</div><div class="v mono">${esc(s.gateway || '–')}</div><div class="s">${s.version === 4 ? `Broadcast ${esc(c.broadcast)}` : '&nbsp;'}</div></div>
+        <div class="stat"><div class="k">${tr('Gateway')}</div><div class="v mono">${esc(s.gateway || '–')}</div><div class="s">${s.version === 4 ? `Broadcast ${esc(c.broadcast)}` : '&nbsp;'}</div></div>
         <div class="stat"><div class="k">${tr('Hostbereich')}</div><div class="v mono" title="${esc(c.first)} – ${esc(c.last)}">${esc(c.first)}</div><div class="s mono">${tr('bis {ip}', { ip: esc(c.last) })}</div></div>
-        ${s.version === 4 && capNum <= state.scanMax ? `<div class="stat"><div class="k">${icon('radar')} ${tr('Letzter Scan')}</div><div class="v" style="font-size:16px">${scan ? ago(scan.ts) : tr('noch nie')}</div>
+        ${s.version === 4 && capNum <= state.scanMax ? `<div class="stat"><div class="k">${tr('Letzter Scan')}</div><div class="v">${scan ? ago(scan.ts) : tr('noch nie')}</div>
           <div class="s">${scan ? tr('{n} Hosts online', { n: scan.alive.length }) : tr('Ping-Scan über „Scan“')}</div></div>` : ''}
       </div>
 
       ${children.length ? `<div class="card"><div class="card-head"><h2>${icon('split')} ${tr('Unternetze')} <span class="count">${children.length}</span></h2></div>
         <div class="card-body"><div class="children">${children.map((ch) => `<a class="child-card" href="#/subnet/${ch.id}">
           <div class="mono">${esc(ch.cidr)}</div><div class="muted">${esc(ch.name || '—')}${ch.vlan_number != null ? ` · VLAN ${esc(ch.vlan_number)}` : ''}</div>
-          <div class="bar ${barCls(ch.usage)}"><i style="width:${ch.usage}%"></i></div><div class="muted" style="margin-top:6px">${tr('{n} / {max} belegt', { n: fmtNum(ch.used), max: capLabel(ch) })}</div></a>`).join('')}</div></div></div>` : ''}
+          <div class="bar ${barCls(ch.usage)}"><i style="width:${ch.usage}%"></i></div><div class="muted" style="margin-top:8px">${tr('{n} / {max} belegt', { n: fmtNum(ch.used), max: capLabel(ch) })}</div></a>`).join('')}</div></div></div>` : ''}
 
-      <div class="card" id="addr-card">
+      ${mapOn ? `<div class="card" id="map-card" tabindex="-1">
+        <div class="card-head"><h2>${tr('Adressbelegung')}</h2>
+          <span class="spacer"></span>
+          <button class="btn sm" data-act="to-table">${icon('sheet')} ${tr('Zur Tabelle')}</button>
+        </div>
+        <div class="card-body">${rangesHTML()}<div class="panel"><div class="readout"></div>${hostmapHTML()}</div>
+          <div class="legend">
+            ${Object.entries(state.statuses).map(([k, l]) => `<span><i class="${k}"></i>${esc(l)}</span>`).join('')}
+            <span><i class="gw"></i>${tr('Gateway')}</span>
+            ${children.length ? `<span><i class="child"></i>${tr('Unternetz')}</span>` : ''}
+            ${scan ? `<span><i class="found"></i>${tr('online, nicht erfasst')}</span>` : ''}
+          </div>
+        </div></div>`
+        : `<div class="card"><div class="card-body faint">${rangesHTML()}${icon('grid')} ${tr('Die Belegungskarte wird für IPv4-Netze bis /20 angezeigt. Für dieses Netz nutze „+ Adresse“ bzw. „Nächste freie“.')}</div></div>`}
+
+      <div class="card" id="addr-card" tabindex="-1">
         <div class="card-head">
           <h2>${tr('Adressen')} <span class="count" id="addr-count"></span></h2>
-          ${mapOn ? `<button class="btn sm ghost" data-act="to-map" title="${tr('Zur Belegungskarte springen')}">${icon('grid')} ${tr('Belegungskarte ↓')}</button>` : ''}
+          ${mapOn ? `<button class="btn sm ghost" data-act="to-map" title="${tr('Zur Belegungskarte springen')}">${icon('grid')} ${tr('Zur Karte')}</button>` : ''}
           <span class="spacer"></span>
           <div class="toolbar">
             <div class="chips" id="status-chips"></div>
@@ -619,21 +755,17 @@
         <div id="bulkbar"></div>
         <div class="table-wrap" id="addr-table"></div>
       </div>
-
-      ${mapOn ? `<div class="card" id="map-card">
-        <div class="card-head"><h2>${tr('Adressbelegung')}</h2><span class="spacer"></span>
-          <div class="legend">
-            <span><i style="background:var(--surface-2)"></i>${tr('frei')}</span>
-            ${Object.entries(state.statuses).map(([k, l]) => `<span><i style="background:${STATUS_COLOR[k]};border-color:transparent"></i>${esc(l)}</span>`).join('')}
-            <span><i style="box-shadow:inset 0 0 0 2px var(--st-gateway);border-color:transparent"></i>Gateway</span>
-            ${scan ? `<span><i style="border:2px dashed var(--st-found)"></i>${tr('online, nicht erfasst')}</span>` : ''}
-          </div></div>
-        <div class="card-body">${rangesHTML()}${hostmapHTML()}
-          <div class="faint" style="font-size:12.5px;margin-top:6px">${canEdit() ? tr('Tipp: Freie Adresse anklicken, um sie direkt zu belegen. Belegte Adresse anklicken zum Bearbeiten.') : tr('Belegte Adresse anklicken, um sie in der Liste zu zeigen.')}${scan ? ` ${tr('Weißer Punkt = antwortet auf Ping.')}` : ''}</div>
-        </div></div>`
-        : `<div class="card"><div class="card-body faint">${rangesHTML()}${icon('grid')} ${tr('Die Belegungskarte wird für IPv4-Netze bis /20 angezeigt. Für dieses Netz nutze „+ Adresse“ bzw. „Nächste freie“.')}</div></div>`}
     `;
-    renderAddrTable();
+    renderAddrTable(highlightIp, previous && rows.n);
+    if (mapOn) showTile(null);
+    if (mapOn && !reduced.matches) {
+      if (!previous && !highlightIp) $('.hm-block').classList.add('unfold');
+      if (previous) {
+        const old = new Map(previous.map((a) => [a.ip, a.status]));
+        const changed = cur.d.addresses.filter((a) => old.get(a.ip) !== a.status);
+        if (changed.length <= 8) changed.forEach((a) => $(`.tile[data-ip="${CSS.escape(a.ip)}"]`)?.classList.add('changed'));
+      }
+    }
     if (highlightIp) {
       const row = $(`#addr-table tr[data-ip="${CSS.escape(highlightIp)}"]`);
       if (row) { row.classList.add('flash'); row.scrollIntoView({ block: 'center' }); }
@@ -654,18 +786,38 @@
     return list;
   }
 
-  function renderAddrTable() {
+  // A /20 can hold thousands of rows: draw what is needed now, the rest when the end comes near
+  // shortcut: the browser's own search only finds drawn rows, the filter above the table finds all
+  const CHUNK = 200;
+  let rows = { list: [], draw: null, n: 0 };
+  function showRows(until) {
+    const body = $('#addr-table tbody');
+    if (!body) return;
+    const to = until === undefined ? rows.n + CHUNK : until === Infinity ? Infinity : rows.list.findIndex((a) => a.ip === until) + 1;
+    if (to <= rows.n || rows.n >= rows.list.length) return;
+    body.insertAdjacentHTML('beforeend', rows.list.slice(rows.n, to).map(rows.draw).join(''));
+    rows.n = Math.min(to, rows.list.length);
+    rowsEnd.disconnect();
+    if (rows.n < rows.list.length) rowsEnd.observe(body.lastElementChild);
+  }
+  const rowsEnd = new IntersectionObserver((seen) => { if (seen.some((x) => x.isIntersecting)) showRows(); }, { rootMargin: '1200px' });
+  window.addEventListener('beforeprint', () => showRows(Infinity));
+
+  // drawn: rows to draw at once, after a save as many as before so that the page does not jump
+  function renderAddrTable(highlightIp, drawn = 0) {
     const { addresses, subnet: s, scan } = cur.d;
     const alive = new Set((scan ? scan.alive : []).map((x) => x.ip));
     const counts = {};
     addresses.forEach((a) => { counts[a.status] = (counts[a.status] || 0) + 1; });
     $('#status-chips').innerHTML = [['', tr('Alle'), addresses.length], ...Object.entries(state.statuses).map(([k, l]) => [k, l, counts[k] || 0])]
       .filter(([k, , n]) => !k || n)
-      .map(([k, l, n]) => `<button class="chip ${cur.status === k ? 'on' : ''}" data-act="status-chip" data-s="${k}">${k ? `<span class="dot" style="background:${STATUS_COLOR[k]}"></span>` : ''}${esc(l)} ${n}</button>`).join('');
+      .map(([k, l, n]) => `<button class="chip ${cur.status === k ? 'on' : ''}" aria-pressed="${cur.status === k}" data-act="status-chip" data-s="${k}">${k ? `<span class="dot st-${k}"></span>` : ''}${esc(l)} ${fmtNum(n)}</button>`).join('');
 
     const list = filteredAddresses();
-    $('#addr-count').textContent = list.length === addresses.length ? addresses.length : `${list.length} / ${addresses.length}`;
-    const th = (k, l) => `<th class="sortable" data-act="sort" data-k="${k}">${l}${cur.sort.k === k ? `<span class="arrow">${cur.sort.dir > 0 ? '▲' : '▼'}</span>` : ''}</th>`;
+    const count = $('#addr-count');
+    const value = list.length === addresses.length ? fmtNum(list.length) : `${fmtNum(list.length)} / ${fmtNum(addresses.length)}`;
+    count.textContent = value;
+    const th = (k, l) => `<th aria-sort="${cur.sort.k !== k ? 'none' : cur.sort.dir > 0 ? 'ascending' : 'descending'}"><button class="sortable" data-act="sort" data-k="${k}">${l}${cur.sort.k === k ? `<span class="arrow">${cur.sort.dir > 0 ? '▲' : '▼'}</span>` : ''}</button></th>`;
     const ed = canEdit();
     if (!addresses.length) {
       $('#addr-table').innerHTML = emptyState('grid', tr('Noch keine Adressen in diesem Netz.'),
@@ -675,30 +827,35 @@
     } else {
       $('#addr-table').innerHTML = `<table class="t"><thead><tr>
         ${ed ? `<th class="chk"><input type="checkbox" data-act="sel-all" aria-label="${tr('Alle auswählen')}" ${list.every((a) => cur.sel.has(a.id)) ? 'checked' : ''}></th>` : ''}
-        ${th('ip', tr('IP-Adresse'))}${th('hostname', 'Hostname')}${th('status', 'Status')}${th('description', tr('Beschreibung'))}${th('mac', 'MAC')}${th('device_type', tr('Typ'))}${th('owner', tr('Besitzer'))}${th('last_seen', tr('Zuletzt online'))}<th></th>
-      </tr></thead><tbody>${list.map((a) => `<tr data-ip="${esc(a.ip)}">
+        ${th('ip', tr('IP-Adresse'))}${th('hostname', tr('Hostname'))}${th('status', tr('Status'))}${th('description', tr('Beschreibung'))}${th('mac', tr('MAC'))}${th('device_type', tr('Typ'))}${th('owner', tr('Besitzer'))}${th('last_seen', tr('Zuletzt online'))}<th></th>
+      </tr></thead><tbody class="${list.length > 256 ? 'dense' : ''}"></tbody></table>`;
+      const draw = (a) => `<tr data-ip="${esc(a.ip)}">
         ${ed ? `<td class="chk"><input type="checkbox" data-act="sel" aria-label="${tr('{v} auswählen', { v: esc(a.ip) })}" data-id="${a.id}" ${cur.sel.has(a.id) ? 'checked' : ''}></td>` : ''}
-        <td class="ip">${alive.has(a.ip) ? `<span class="online-dot" title="${tr('Antwortet auf Ping')}"></span>` : ''}<span class="copy" data-act="copy" data-v="${esc(a.ip)}" title="${tr('Kopieren')}">${esc(a.ip)}</span>
-          ${a.ip === s.gateway ? ' <span class="badge outline">GW</span>' : ''}
+        <td class="ip">${alive.has(a.ip) ? `<span class="online-dot" title="${tr('Antwortet auf Ping')}"></span>` : ''}<button class="copy" data-act="copy" data-v="${esc(a.ip)}" title="${tr('Kopieren')}">${esc(a.ip)}</button>
+          ${a.ip === s.gateway ? ` <span class="badge outline" title="${tr('Gateway')}">${tr('GW')}</span>` : ''}
           ${a.subnet_id !== s.id ? ` <a class="badge outline" href="#/subnet/${a.subnet_id}" title="${tr('Gehört zu Unternetz')}">${esc(a.subnet_cidr)}</a>` : ''}</td>
         <td><b style="font-weight:600">${esc(a.hostname)}</b></td>
-        <td><span class="badge st-${esc(a.status)}"><span class="dot"></span>${esc(state.statuses[a.status] || a.status)}</span></td>
-        <td><div class="trunc" title="${esc(a.description)}${a.note ? `\n\n${esc(a.note)}` : ''}">${esc(a.description)}${a.note ? ' <span class="faint">📝</span>' : ''}</div></td>
-        <td class="mono nowrap">${a.mac ? `<span class="copy" data-act="copy" data-v="${esc(a.mac)}">${esc(a.mac)}</span>` : ''}</td>
+        <td><span class="badge"><span class="dot st-${esc(a.status)}"></span>${esc(state.statuses[a.status] || a.status)}</span></td>
+        <td><div class="trunc" title="${esc(a.description)}${a.note ? `\n\n${esc(a.note)}` : ''}">${esc(a.description)}${a.note ? ` <span class="faint" aria-label="${tr('Notiz')}">${icon('file')}</span>` : ''}</div></td>
+        <td class="mono nowrap">${a.mac ? `<button class="copy" title="${tr('Kopieren')}" data-act="copy" data-v="${esc(a.mac)}">${esc(a.mac)}</button>` : ''}</td>
         <td>${esc(a.device_type)}</td>
-        <td>${esc(a.owner)}</td>
-        <td class="nowrap muted" title="${esc(fmtDate(a.last_seen))}">${a.last_seen ? ago(a.last_seen) : '–'}</td>
+        <td>${a.owner ? `<span class="phone-label">${tr('Besitzer')} </span>${esc(a.owner)}` : ''}</td>
+        <td class="nowrap muted" title="${esc(fmtDate(a.last_seen))}"><span class="phone-label">${tr('Zuletzt online')} </span>${a.last_seen ? ago(a.last_seen) : '–'}</td>
         <td class="actions-col"><div class="row-actions">
-          <button class="btn ghost icon sm" data-act="edit-addr" data-id="${a.id}" title="${ed ? tr('Bearbeiten') : 'Details'}">${icon('edit')}</button>
+          <button class="btn ghost icon sm" data-act="edit-addr" data-id="${a.id}" title="${ed ? tr('Bearbeiten') : tr('Details')}">${icon('edit')}</button>
           ${ed ? `<button class="btn ghost icon sm danger" data-act="del-addr" data-id="${a.id}" title="${tr('Löschen')}">${icon('trash')}</button>` : ''}
-        </div></td></tr>`).join('')}</tbody></table>`;
+        </div></td></tr>`;
+      rows = { list, draw, n: 0 };
+      showRows(list[Math.min(Math.max(drawn, CHUNK), list.length) - 1].ip);
+      if (highlightIp) showRows(highlightIp);
     }
     renderBulkbar();
   }
 
   function renderBulkbar() {
     const n = cur.sel.size;
-    $('#bulkbar').innerHTML = n ? `<div class="bulkbar">${tr('{n} ausgewählt', { n })} <span class="spacer" style="flex:1"></span>
+    const open = $('.bulkbar');
+    $('#bulkbar').innerHTML = n ? `<div class="bulkbar ${open ? '' : 'new'}">${tr('{n} ausgewählt', { n })} <span class="spacer" style="flex:1"></span>
       <div class="dd"><button class="btn sm" data-act="bulk-status">${tr('Status setzen')}</button></div>
       <button class="btn sm danger" data-act="bulk-delete">${icon('trash')} ${tr('Löschen')}</button>
       <button class="btn sm ghost" data-act="bulk-clear">${tr('Aufheben')}</button></div>` : '';
@@ -723,7 +880,7 @@
 
   function hostmapHTML() {
     const { calc: c, subnet: s, addresses, scan, children } = cur.d;
-    const ranges = cur.d.ranges.map((r) => [ipToInt(r.first_ip), ipToInt(r.last_ip), r.color]);
+    const ranges = cur.d.ranges.map((r) => [ipToInt(r.first_ip), ipToInt(r.last_ip), r.color, r.name]);
     const base = c.network_int;
     const size = Number(c.size);
     const sys = c.prefix <= 30;
@@ -746,60 +903,55 @@
         if (sys && (i === 0 || i === size - 1)) cls.push('sys');
         else if (a) {
           cls.push(a.status);
-          if (scan) cls.push(alive.has(ip) ? 'alive' : (a.status === 'active' ? 'dead' : ''));
+          if (alive.has(ip)) cls.push('alive');
         } else if (alive.has(ip)) cls.push('found');
         else cls.push('free');
         if (ip === s.gateway) cls.push('gw');
         if (kids.some(([x, y]) => n >= x && n <= y)) cls.push('child');
         const rg = !cls.includes('sys') && ranges.find(([x, y]) => n >= x && n <= y);
         if (rg) cls.push('rg');
-        const label = [ip, a ? a.hostname : '', a ? state.statuses[a.status] : tr(cls.includes('sys') ? 'Netz- oder Broadcastadresse' : cls.includes('found') ? 'online, nicht erfasst' : 'frei')].filter(Boolean).join(', ');
-        tiles.push(`<button type="button" class="${cls.join(' ')}" data-ip="${ip}" tabindex="${i ? -1 : 0}" aria-label="${esc(label)}"${rg ? ` style="--rg:var(--rg-${esc(rg[2])})"` : ''}>${n % 256}</button>`);
+        const label = [ip, a ? a.hostname : '', a ? state.statuses[a.status] : tr(cls.includes('sys') ? 'Netz- oder Broadcastadresse' : cls.includes('found') ? 'online, nicht erfasst' : 'frei'),
+          rg && rg[3], ip === s.gateway && tr('Gateway'), cls.includes('child') && tr('Unternetz'), a && alive.has(ip) && tr('Antwortet auf Ping')].filter(Boolean).join(', ');
+        const host = n % 256;
+        if (i === b || host % 10 === 0) tiles.push(`${i === b ? '' : '</div>'}<div class="ten">`);
+        tiles.push(`<button type="button" class="${cls.join(' ')}" data-ip="${ip}" tabindex="${i ? -1 : 0}" aria-label="${esc(label)}" style="--col:${host % 10 + 1}${rg ? `;--rg:var(--rg-${esc(rg[2])})` : ''}">${host}</button>`);
       }
-      html += `<div class="hm-block">${size > 256 ? `<h4>${intToIp(base + b)}/24</h4>` : ''}<div class="hostmap cols-16">${tiles.join('')}</div></div>`;
+      html += `<div class="hm-block">${size > 256 ? `<h4>${intToIp(base + b)}/24</h4>` : ''}<div class="hostmap">${tiles.join('')}</div></div></div>`;
     }
     return html;
   }
 
-  function onTileHover(e) {
-    const t = e.target.closest('.tile');
-    if (!t || !cur) return;
+  // The display above the sockets: the address being pointed at, otherwise the net itself
+  let shown = null;
+  function showTile(t) {
+    const box = $('.readout');
+    if (!box || !cur || (t && t === shown)) return; // cur is gone while the next page loads
+    shown = t;
+    const { subnet: s, calc: c, addresses, scan, ranges } = cur.d;
+    if (!t) {
+      box.innerHTML = `<b>${esc(s.cidr)}</b><span>${canEdit() ? tr('Freie Adresse zum Belegen auswählen, belegte zum Bearbeiten.') : tr('Belegte Adresse anklicken, um sie in der Liste zu zeigen.')}</span>`;
+      return;
+    }
     const ip = t.dataset.ip;
-    const a = cur.d.addresses.find((x) => x.ip === ip);
-    const sc = cur.d.scan && cur.d.scan.alive.find((x) => x.ip === ip);
-    const c = cur.d.calc;
-    let html = `<b>${esc(ip)}</b>`;
-    if (t.classList.contains('sys')) html += `<br>${ip === c.network ? tr('Netzadresse') : 'Broadcast'}`;
-    else if (a) {
-      html += `${a.hostname ? ` · ${esc(a.hostname)}` : ''}<br>${esc(state.statuses[a.status])}${a.description ? ` – ${esc(a.description)}` : ''}`;
-      if (sc) html += `<br>🟢 ${tr('antwortet auf Ping')}`;
-    } else if (sc) html += `<br>${tr('Online, aber nicht erfasst')}${sc.dns ? `<br>DNS: ${esc(sc.dns)}` : ''}${canEdit() ? `<br>${tr('Klicken zum Übernehmen')}` : ''}`;
-    else html += `<br>${canEdit() ? tr('frei – klicken zum Belegen') : tr('frei')}`;
-    if (ip === cur.d.subnet.gateway) html += '<br>Gateway';
-    const rg = cur.d.ranges.find((r) => ipToInt(ip) >= ipToInt(r.first_ip) && ipToInt(ip) <= ipToInt(r.last_ip));
-    if (rg) html += `<br>${tr('IP-Bereich')}: ${esc(rg.name)}`;
-    const tt = $('#tooltip');
-    tt.innerHTML = html;
-    tt.hidden = false;
-    moveTooltip(e);
-  }
-  function moveTooltip(e) {
-    const tt = $('#tooltip');
-    if (tt.hidden) return;
-    const x = Math.min(e.clientX + 14, window.innerWidth - tt.offsetWidth - 8);
-    const y = e.clientY + 18 + tt.offsetHeight > window.innerHeight ? e.clientY - tt.offsetHeight - 10 : e.clientY + 18;
-    tt.style.left = `${x}px`;
-    tt.style.top = `${y}px`;
+    const a = addresses.find((x) => x.ip === ip);
+    const sc = scan && scan.alive.find((x) => x.ip === ip);
+    const rg = ranges.find((r) => ipToInt(ip) >= ipToInt(r.first_ip) && ipToInt(ip) <= ipToInt(r.last_ip));
+    const name = a ? a.hostname || a.description : sc && sc.dns;
+    const facts = [
+      t.classList.contains('sys') ? (ip === c.network ? tr('Netzadresse') : tr('Broadcast')) : a ? state.statuses[a.status] : sc ? tr('Online, aber nicht erfasst') : tr('frei'),
+      ip === s.gateway && tr('Gateway'), a && sc && tr('antwortet auf Ping'), rg && rg.name, a && a.hostname && a.description].filter(Boolean);
+    box.innerHTML = `<b>${esc(ip)}</b>${name ? `<strong>${esc(name)}</strong>` : ''}<span>${facts.map(esc).join(' · ')}</span>`;
   }
 
   // One tab stop for the whole map, the arrow keys move inside it
   function onTileKey(e) {
     const t = e.target.closest('.tile');
     if (!t) return;
-    const row = getComputedStyle(t.parentElement).gridTemplateColumns.split(' ').length;
+    const row = 10 * getComputedStyle(t.closest('.hostmap')).gridTemplateColumns.split(' ').length;
     const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -row, ArrowDown: row }[e.key];
-    const next = step && $$('.tile')[$$('.tile').indexOf(t) + step];
     if (!step) return;
+    const tiles = $$('.tile');
+    const next = tiles[tiles.indexOf(t) + step];
     e.preventDefault();
     if (next) { t.tabIndex = -1; next.tabIndex = 0; next.focus(); }
   }
@@ -807,13 +959,15 @@
   function onTileClick(t) {
     const ip = t.dataset.ip;
     if (t.classList.contains('sys')) return;
+    $('.tile[tabindex="0"]').tabIndex = -1;
+    t.tabIndex = 0;
     const a = cur.d.addresses.find((x) => x.ip === ip);
-    $('#tooltip').hidden = true;
     if (a) {
       if (canEdit()) addressModal({ address: a });
       else {
+        showRows(ip);
         const row = $(`#addr-table tr[data-ip="${CSS.escape(ip)}"]`);
-        if (row) { row.classList.remove('flash'); void row.offsetWidth; row.classList.add('flash'); row.scrollIntoView({ block: 'center', behavior: 'smooth' }); }
+        if (row) { row.classList.remove('flash'); void row.offsetWidth; row.classList.add('flash'); row.scrollIntoView({ block: 'center', behavior: reduced.matches ? 'instant' : 'smooth' }); }
       }
       return;
     }
@@ -832,17 +986,17 @@
     const ed = canEdit();
     const v = (k) => esc(a[k] ?? preset[k] ?? '');
     const st = a.status || preset.status || 'active';
-    const seg = `<div class="segmented">${Object.entries(state.statuses).map(([k, l]) => `<label><input type="radio" name="status" value="${k}" ${k === st ? 'checked' : ''} ${ed ? '' : 'disabled'}><span><i class="sdot" style="background:${STATUS_COLOR[k]}"></i>${esc(l)}</span></label>`).join('')}</div>`;
+    const seg = `<div class="segmented status">${Object.entries(state.statuses).map(([k, l]) => `<label><input type="radio" name="status" value="${k}" ${k === st ? 'checked' : ''} ${ed ? '' : 'disabled'}><span><i class="dot st-${k}"></i>${esc(l)}</span></label>`).join('')}</div>`;
     const dis = ed ? '' : 'disabled';
     const fields = `
-      ${quick ? `<div class="ip-hero">${icon('plus')}<div><div class="mono">${esc(ip)}</div><div class="muted">${esc(s.cidr)}${s.name ? ` · ${esc(s.name)}` : ''}</div></div></div><input type="hidden" name="ip" value="${esc(ip)}">`
+      ${quick ? `<div class="ip-hero"><span class="port-number">${esc(ip.split('.').pop())}</span><div><div class="mono">${esc(ip)}</div><div class="muted">${esc(s.cidr)}${s.name ? ` · ${esc(s.name)}` : ''}</div></div></div><input type="hidden" name="ip" value="${esc(ip)}">`
         : `<div class="field"><label>${tr('IP-Adresse')}</label><div class="input-group"><input class="input mono" name="ip" value="${v('ip')}" placeholder="${esc(c.first)}" ${dis} ${isNew ? 'autofocus' : ''}>
-           ${isNew ? `<button type="button" class="btn" data-x="nextfree" title="${tr('Nächste freie Adresse einsetzen')}">${icon('wand')} ${tr('Nächste freie')}</button>` : ''}</div></div>
+           ${isNew ? `<button type="button" class="btn" data-x="nextfree" title="${tr('Nächste freie Adresse einsetzen')}">${icon('next')} ${tr('Nächste freie')}</button>` : ''}</div></div>
           ${isNew && cur.d.ranges.length ? `<div class="field"><label>${tr('„Nächste freie“ suchen in')}</label><select class="input" name="range"><option value="">${tr('– ganzes Netz –')}</option>
             ${cur.d.ranges.map((r) => `<option value="${r.id}">${esc(r.name)} (${esc(rangeSpan(r))})</option>`).join('')}</select></div>` : ''}`}
-      <div class="field"><label>Hostname</label><div class="input-group"><input class="input" name="hostname" value="${v('hostname')}" placeholder="${tr('z. B. {v}', { v: 'nas01' })}" ${quick ? 'autofocus' : ''} ${dis}>
+      <div class="field"><label>${tr('Hostname')}</label><div class="input-group"><input class="input" name="hostname" value="${v('hostname')}" placeholder="${tr('z. B. {v}', { v: 'nas01' })}" ${quick ? 'autofocus' : ''} ${dis}>
         ${ed ? `<button type="button" class="btn icon" data-x="dns" title="${tr('Hostname per Reverse-DNS ermitteln')}">${icon('globe')}</button>` : ''}</div></div>
-      <div class="field"><label>Status</label>${seg}</div>
+      <div class="field"><label>${tr('Status')}</label>${seg}</div>
       <div class="field"><label>${tr('Beschreibung')}</label><input class="input" name="description" value="${v('description')}" ${dis}></div>
       <div class="grid-2">
         <div class="field"><label>${tr('MAC-Adresse')}</label><input class="input mono" name="mac" value="${v('mac')}" placeholder="AA:BB:CC:DD:EE:FF" ${dis}></div>
@@ -851,8 +1005,8 @@
       </div>
       <div class="field"><label>${tr('Besitzer / Verantwortlich')}</label><input class="input" name="owner" value="${v('owner')}" ${dis}></div>
       <div class="field"><label>${tr('Notiz')}</label><textarea class="input" name="note" rows="2" ${dis}>${v('note')}</textarea></div>
-      ${!isNew ? `<div class="faint" style="font-size:12px;margin:-4px 0 10px">${tr('Angelegt {ts}', { ts: fmtDate(a.created_at) })} · ${tr(a.updated_by ? 'geändert {ts} von {user}' : 'geändert {ts}', { ts: fmtDate(a.updated_at), user: esc(a.updated_by) })}${a.last_seen ? ` · ${tr('zuletzt online {ts}', { ts: fmtDate(a.last_seen) })}` : ''}</div>` : ''}
-      ${isNew && !quick ? `<label class="check" style="margin-bottom:6px"><input type="checkbox" name="again"> ${tr('Danach direkt die nächste freie Adresse anlegen')}</label>` : ''}`;
+      ${!isNew ? `<div class="faint" style="font-size:12px;margin:-4px 0 12px">${tr('Angelegt {ts}', { ts: fmtDate(a.created_at) })} · ${tr(a.updated_by ? 'geändert {ts} von {user}' : 'geändert {ts}', { ts: fmtDate(a.updated_at), user: esc(a.updated_by) })}${a.last_seen ? ` · ${tr('zuletzt online {ts}', { ts: fmtDate(a.last_seen) })}` : ''}</div>` : ''}
+      ${isNew && !quick ? `<label class="check" style="margin-bottom:8px"><input type="checkbox" name="again"> ${tr('Danach direkt die nächste freie Adresse anlegen')}</label>` : ''}`;
 
     const m = formModal({
       title: isNew ? tr('Adresse hinzufügen') : (ed ? tr('Adresse bearbeiten') : tr('Adresse')),
@@ -940,7 +1094,7 @@
           <div class="field"><label>${tr('Von')}</label><input class="input mono" name="first_ip" value="${v('first_ip')}" placeholder="${esc(c.first)}" autofocus></div>
           <div class="field"><label>${tr('Bis')}</label><input class="input mono" name="last_ip" value="${v('last_ip')}" placeholder="${esc(c.last)}"></div>
         </div>
-        <div class="field"><label>Name</label><input class="input" name="name" value="${v('name')}" placeholder="${tr('z. B. Server, VMs, DHCP-Pool')}"></div>
+        <div class="field"><label>${tr('Name')}</label><input class="input" name="name" value="${v('name')}" placeholder="${tr('z. B. Server, VMs, DHCP-Pool')}"></div>
         <div class="field"><label>${tr('Farbe')}</label><div class="segmented">${Object.entries(state.rangeColors).map(([k, l]) => `<label><input type="radio" name="color" value="${k}" ${k === color ? 'checked' : ''}><span><i class="sdot" style="background:var(--rg-${k})"></i>${esc(l)}</span></label>`).join('')}</div></div>`,
       submit: r ? tr('Speichern') : tr('Anlegen'),
       left: r ? `<button type="button" class="btn danger" data-x="delete">${icon('trash')} ${tr('Löschen')}</button>` : '',
@@ -967,7 +1121,7 @@
     const m = /^(\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})$/.exec(v.trim());
     if (!m) return v.includes(':') ? tr('IPv6-Netz') : '';
     const p = Number(m[2]);
-    if (p > 32 || m[1].split('.').some((o) => Number(o) > 255)) return tr('⚠ ungültig');
+    if (p > 32 || m[1].split('.').some((o) => Number(o) > 255)) return tr('Ungültiges Netz');
     const ip = ipToInt(m[1]);
     const size = 2 ** (32 - p);
     const net = Math.floor(ip / size) * size;
@@ -986,16 +1140,16 @@
       title: isNew ? (preset.parent ? tr('Unternetz anlegen') : tr('Subnetz anlegen')) : tr('Subnetz bearbeiten'),
       sub: preset.parent ? tr('innerhalb von {net}', { net: `<span class="mono">${esc(preset.parent)}</span>` }) : '',
       fields: `
-        <div class="field"><label>${tr('Netz (CIDR)')}</label><input class="input mono" name="cidr" value="${v('cidr')}" placeholder="192.168.10.0/24" autofocus>
+        <div class="field"><label>${tr('Netz (CIDR)')}</label><input class="input mono" name="cidr" value="${v('cidr')}" placeholder="192.0.2.0/24" autofocus>
           <div class="calc-preview" id="calcp">${x.cidr ? esc(calcPreview(x.cidr)) : ''}</div></div>
-        <div class="field"><label>Name</label><input class="input" name="name" value="${v('name')}" placeholder="${tr('z. B. LAN, Server, IoT, Management')}"></div>
+        <div class="field"><label>${tr('Name')}</label><input class="input" name="name" value="${v('name')}" placeholder="${tr('z. B. LAN, Server, IoT, Management')}"></div>
         <div class="grid-2">
           <div class="field"><label>${tr('Bereich')}</label><select class="input" name="section_id">${secSel}</select></div>
-          <div class="field"><label>VLAN</label><select class="input" name="vlan_id">${vlanSel}</select></div>
+          <div class="field"><label>${tr('VLAN')}</label><select class="input" name="vlan_id">${vlanSel}</select></div>
         </div>
         <div class="grid-2">
-          <div class="field"><label>Gateway</label><input class="input mono" name="gateway" value="${v('gateway')}" placeholder="optional"></div>
-          <div class="field"><label>${tr('DNS-Server')}</label><input class="input mono" name="dns" value="${v('dns')}" placeholder="optional"></div>
+          <div class="field"><label>${tr('Gateway')}</label><input class="input mono" name="gateway" value="${v('gateway')}" placeholder="${tr('optional')}"></div>
+          <div class="field"><label>${tr('DNS-Server')}</label><input class="input mono" name="dns" value="${v('dns')}" placeholder="${tr('optional')}"></div>
         </div>
         <div class="field"><label>${tr('Standort')}</label><input class="input" name="location" value="${v('location')}" placeholder="${tr('optional, z. B. Keller-Rack')}"></div>
         <div class="field"><label>${tr('Beschreibung')}</label><textarea class="input" name="description" rows="2">${v('description')}</textarea></div>`,
@@ -1050,11 +1204,11 @@
     formModal({
       title: tr('CSV importieren'), sub: tr('nach {net}', { net: `<span class="mono">${esc(s.cidr)}</span>` }), size: 'lg', submit: tr('Importieren'),
       fields: `
-        <label class="dropzone" id="dz">${icon('upload')}<div style="margin-top:6px">${tr('{file} oder hierher ziehen', { file: `<b>${tr('CSV-Datei auswählen')}</b>` })}</div>
+        <label class="dropzone" id="dz">${icon('upload')}<div style="margin-top:8px">${tr('{file} oder hierher ziehen', { file: `<b>${tr('CSV-Datei auswählen')}</b>` })}</div>
           <div class="faint" style="font-size:12px;margin-top:4px" id="dz-name">${tr('Trennzeichen ; oder , werden automatisch erkannt')}</div>
-          <input type="file" accept=".csv,.txt,text/csv" hidden id="dz-file"></label>
-        <div class="field" style="margin-top:14px"><label>${tr('… oder Inhalt einfügen')}</label>
-          <textarea class="input mono" name="csv" rows="6" placeholder="${tr('IP-Adresse;Hostname;Beschreibung;MAC-Adresse;Status')}&#10;192.168.1.10;nas01;Synology;AA:BB:CC:DD:EE:FF;${tr('Aktiv')}"></textarea>
+          <input type="file" accept=".csv,.txt,text/csv" class="visually-hidden" id="dz-file"></label>
+        <div class="field" style="margin-top:16px"><label>${tr('… oder Inhalt einfügen')}</label>
+          <textarea class="input mono" name="csv" rows="6" placeholder="${tr('IP-Adresse;Hostname;Beschreibung;MAC-Adresse;Status')}&#10;192.0.2.10;nas01;Synology;AA:BB:CC:DD:EE:FF;${tr('Aktiv')}"></textarea>
           <span class="hint">${tr('Erkannte Spalten: IP-Adresse/ip, Hostname, Beschreibung, MAC, Besitzer, Gerätetyp, Status, Notiz – auch die eigene CSV-Exportdatei und phpIPAM-Exporte funktionieren. Zeilen mit Status „frei“ werden übersprungen.')}</span></div>
         <label class="check"><input type="checkbox" name="update"> ${tr('Bereits vorhandene IPs aktualisieren (sonst überspringen)')}</label>`,
       onMount: (m) => {
@@ -1085,33 +1239,45 @@
   async function runScan(btn) {
     btn.disabled = true;
     btn.innerHTML = `<span class="spinner"></span> ${tr('Scanne…')}`;
+    $('.panel')?.classList.add('scanning');
     try {
       const r = await api('POST', `api/subnets/${cur.id}/scan`, {});
       toast(`${tr('{alive} von {scanned} Hosts online', r)}${r.unknown ? `, ${tr('{n} davon nicht erfasst', { n: r.unknown })}` : ''}`);
       await reloadSubnet();
+      $('.panel')?.classList.add('scanned');
     } catch (e) {
       toast(e.message, 'err');
+      $('.panel')?.classList.remove('scanning');
       btn.disabled = false;
-      btn.innerHTML = `${icon('radar')} Scan`;
+      btn.innerHTML = `${icon('radar')} ${tr('Scan')}`;
     }
   }
 
   // ================================================================== Event delegation
+  function jumpTo(selector) {
+    const target = $(selector);
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'start' });
+  }
+
   const ACTIONS = {
     'new-subnet': () => subnetModal(),
     'add-address': () => addressModal({}),
     scan: (t) => runScan(t),
     copy: (t) => copyText(t.dataset.v),
-    'to-map': () => $('#map-card').scrollIntoView({ behavior: 'smooth', block: 'start' }),
+    details: (t) => t.setAttribute('aria-expanded', t.parentElement.classList.toggle('expanded')),
+    'to-map': () => jumpTo('#map-card'),
+    'to-table': () => jumpTo('#addr-card'),
     sort: (t) => {
       const k = t.dataset.k;
       cur.sort = cur.sort.k === k ? { k, dir: -cur.sort.dir } : { k, dir: 1 };
       renderAddrTable();
+      $(`[data-act="sort"][data-k="${k}"]`).focus({ preventScroll: true });
     },
-    'status-chip': (t) => { cur.status = t.dataset.s; renderAddrTable(); },
+    'status-chip': (t) => { cur.status = t.dataset.s; renderAddrTable(); $('.chip.on').focus({ preventScroll: true }); },
     'edit-addr': (t) => addressModal({ address: cur.d.addresses.find((a) => a.id === Number(t.dataset.id)) }),
     'del-addr': (t) => deleteAddress(cur.d.addresses.find((a) => a.id === Number(t.dataset.id))),
-    'bulk-clear': () => { cur.sel.clear(); renderAddrTable(); },
+    'bulk-clear': () => { cur.sel.clear(); renderAddrTable(null, rows.n); },
     'bulk-delete': async () => {
       const n = cur.sel.size;
       if (!(await confirmBox({ title: tr('{n} Adressen löschen?', { n }), text: tr('Die ausgewählten Einträge werden dauerhaft entfernt.') }))) return;
@@ -1187,7 +1353,7 @@
   let filterTimer = null;
   function onViewInput(e) {
     const t = e.target;
-    if (t.dataset.act === 'addr-filter') { cur.filter = t.value; clearTimeout(filterTimer); filterTimer = setTimeout(renderAddrTable, 120); }
+    if (t.dataset.act === 'addr-filter') { cur.filter = t.value; clearTimeout(filterTimer); filterTimer = setTimeout(() => renderAddrTable(), 120); }
     if (t.dataset.act === 'log-filter') { clearTimeout(logState.timer); logState.timer = setTimeout(() => { logState.q = t.value; loadLog(false); }, 250); }
   }
   function onViewChange(e) {
@@ -1209,13 +1375,13 @@
 
   // ================================================================== VLANs
   async function viewVlans() {
-    setTitle('VLANs');
+    setTitle(tr('VLANs'));
     state.vlans = await pageGet('api/vlans');
     const ed = canEdit();
     $('#view').innerHTML = `
-      <div class="page-head"><div class="titles"><h1>VLANs</h1><p class="desc">${tr('Ordne Subnetze ihren VLANs zu – die Zuordnung erfolgt im Subnetz-Dialog.')}</p></div>
-        <div class="actions">${ed ? `<button class="btn primary" data-act="vlan-add">${icon('plus')} VLAN</button>` : ''}</div></div>
-      <div class="card"><div class="table-wrap">${state.vlans.length ? `<table class="t"><thead><tr><th>${tr('VLAN-ID')}</th><th>Name</th><th>${tr('Beschreibung')}</th><th>${tr('Subnetze')}</th><th></th></tr></thead><tbody>
+      <div class="page-head"><div class="titles"><h1>${tr('VLANs')}</h1><p class="desc">${tr('VLANs beim Bearbeiten eines Subnetzes zuweisen')}</p></div>
+        <div class="actions">${ed ? `<button class="btn primary" data-act="vlan-add">${icon('plus')} ${tr('VLAN')}</button>` : ''}</div></div>
+      <div class="card"><div class="table-wrap">${state.vlans.length ? `<table class="t"><thead><tr><th>${tr('VLAN-ID')}</th><th>${tr('Name')}</th><th>${tr('Beschreibung')}</th><th>${tr('Subnetze')}</th><th></th></tr></thead><tbody>
         ${state.vlans.map((v) => `<tr><td><span class="badge accent mono">${esc(v.number)}</span></td><td><b style="font-weight:600">${esc(v.name)}</b></td>
           <td class="muted"><div class="trunc">${esc(v.description)}</div></td>
           <td>${v.subnets.map((s) => `<a class="mono" href="#/subnet/${s.id}">${esc(s.cidr)}</a>`).join(', ') || '<span class="faint">–</span>'}</td>
@@ -1228,7 +1394,7 @@
     formModal({
       title: v ? tr('VLAN bearbeiten') : tr('VLAN anlegen'), size: 'sm',
       fields: `<div class="grid-2"><div class="field"><label>${tr('VLAN-ID')}</label><input class="input mono" name="number" type="number" min="1" max="4094" value="${esc(v ? v.number : '')}" autofocus></div>
-        <div class="field"><label>Name</label><input class="input" name="name" value="${esc(v ? v.name : '')}"></div></div>
+        <div class="field"><label>${tr('Name')}</label><input class="input" name="name" value="${esc(v ? v.name : '')}"></div></div>
         <div class="field"><label>${tr('Beschreibung')}</label><input class="input" name="description" value="${esc(v ? v.description : '')}"></div>`,
       onSubmit: async (f) => {
         if (v) await api('PUT', `api/vlans/${v.id}`, f); else await api('POST', 'api/vlans', f);
@@ -1243,7 +1409,7 @@
   async function viewLog() {
     setTitle(tr('Änderungsprotokoll'));
     logState = { rows: [], q: '', timer: null, done: false };
-    $('#view').innerHTML = `<div class="page-head"><div class="titles"><h1>${tr('Änderungsprotokoll')}</h1><p class="desc">${tr('Wer hat wann was geändert.')}</p></div></div>
+    $('#view').innerHTML = `<div class="page-head"><div class="titles"><h1>${tr('Änderungsprotokoll')}</h1><p class="desc">${tr('Änderungen an Netzen, Adressen und Konten')}</p></div></div>
       <div class="card"><div class="card-head"><input class="input" style="max-width:320px;height:32px" data-act="log-filter" aria-label="${tr('Filter')}" placeholder="${tr('Filtern nach Text oder Benutzer…')}"></div>
       <div class="table-wrap" id="log-table"></div><div class="card-body" id="log-more" style="text-align:center"></div></div>`;
     await loadLog(false);
@@ -1255,8 +1421,8 @@
     const rows = await pageGet(`api/log?limit=100&q=${encodeURIComponent(logState.q)}${before ? `&before=${before}` : ''}`);
     if (q !== logState.q) return; // typed on in the meantime
     logState.rows = more ? logState.rows.concat(rows) : rows;
-    const lbl = { create: tr('Angelegt'), update: tr('Geändert'), delete: tr('Gelöscht'), scan: 'Scan', import: 'Import', restore: tr('Wiederherstellung') };
-    $('#log-table').innerHTML = logState.rows.length ? `<table class="t"><thead><tr><th>${tr('Zeitpunkt')}</th><th>${tr('Benutzer')}</th><th>${tr('Aktion')}</th><th>Details</th></tr></thead><tbody>
+    const lbl = { create: tr('Angelegt'), update: tr('Geändert'), delete: tr('Gelöscht'), scan: tr('Scan'), import: tr('Import'), restore: tr('Wiederherstellung') };
+    $('#log-table').innerHTML = logState.rows.length ? `<table class="t"><thead><tr><th>${tr('Zeitpunkt')}</th><th>${tr('Benutzer')}</th><th>${tr('Aktion')}</th><th>${tr('Details')}</th></tr></thead><tbody>
       ${logState.rows.map((r) => `<tr><td class="nowrap muted">${esc(fmtDate(r.ts))}</td><td>${esc(r.username)}</td><td><span class="badge">${esc(lbl[r.action] || r.action)}</span></td><td>${esc(trServer(r.summary))}</td></tr>`).join('')}
       </tbody></table>` : emptyState('clock', tr('Keine Einträge'));
     $('#log-more').innerHTML = rows.length === 100 ? `<button class="btn" data-act="log-more">${tr('Ältere laden')}</button>` : '';
@@ -1276,17 +1442,18 @@
         <div class="table-wrap"><table class="t"><thead><tr><th>${tr('Benutzername')}</th><th>${tr('Rolle')}</th><th>${tr('Letzter Login')}</th><th>${tr('Angelegt')}</th><th></th></tr></thead><tbody>
         ${adminUsers.map((u) => `<tr><td><b style="font-weight:600">${esc(u.username)}</b>${u.id === state.user.id ? ` <span class="badge outline">${tr('du')}</span>` : ''}</td>
           <td><span class="badge ${u.role === 'admin' ? 'accent' : ''}">${esc(roleLabels()[u.role] || u.role)}</span></td>
-          <td class="muted">${u.last_login ? ago(u.last_login) : tr('nie')}</td><td class="muted">${esc(fmtDate(u.created_at))}</td>
+          <td class="muted"><span class="phone-label">${tr('Letzter Login')} </span>${u.last_login ? ago(u.last_login) : tr('nie')}</td>
+          <td class="muted"><span class="phone-label">${tr('Angelegt')} </span>${esc(fmtDate(u.created_at))}</td>
           <td class="actions-col"><div class="row-actions"><button class="btn ghost icon sm" data-act="user-edit" data-id="${u.id}" title="${tr('Bearbeiten')}">${icon('edit')}</button>
           ${u.id !== state.user.id ? `<button class="btn ghost icon sm danger" data-act="user-del" data-id="${u.id}" title="${tr('Löschen')}">${icon('trash')}</button>` : ''}</div></td></tr>`).join('')}
         </tbody></table></div>
-        <div class="card-body faint" style="font-size:12.5px;border-top:1px solid var(--border)"><b>${tr('Rollen:')}</b> ${tr('Administrator – alles inkl. Benutzer &amp; Backups · Bearbeiter – Netze, Adressen, VLANs pflegen · Nur lesen – ansehen &amp; exportieren.')}</div></div>`;
+        <div class="card-body faint" style="font-size:13px;border-top:1px solid var(--border)"><b>${tr('Rollen:')}</b> ${tr('Administrator – alles inkl. Benutzer &amp; Backups · Bearbeiter – Netze, Adressen, VLANs pflegen · Nur lesen – ansehen &amp; exportieren.')}</div></div>`;
     } else if (tab === 'sections') {
       state.sections = await pageGet('api/sections');
       body = `<div class="card"><div class="card-head"><h2>${icon('folder')} ${tr('Bereiche')}</h2><span class="muted" style="font-size:13px">${tr('Gruppieren Subnetze, z. B. nach Standort oder Zweck. Gleiche Netze dürfen in verschiedenen Bereichen vorkommen.')}</span><span class="spacer"></span>
         <button class="btn primary sm" data-act="sec-add">${icon('plus')} ${tr('Bereich')}</button></div>
-        <div class="table-wrap"><table class="t"><thead><tr><th>Name</th><th>${tr('Beschreibung')}</th><th>${tr('Sortierung')}</th><th>${tr('Subnetze')}</th><th></th></tr></thead><tbody>
-        ${state.sections.map((s) => `<tr><td><b style="font-weight:600">${esc(s.name)}</b></td><td class="muted">${esc(s.description)}</td><td>${s.sort}</td><td>${s.subnet_count}</td>
+        <div class="table-wrap"><table class="t"><thead><tr><th>${tr('Name')}</th><th>${tr('Beschreibung')}</th><th>${tr('Sortierung')}</th><th>${tr('Subnetze')}</th><th></th></tr></thead><tbody>
+        ${state.sections.map((s) => `<tr><td><b style="font-weight:600">${esc(s.name)}</b></td><td class="muted">${esc(s.description)}</td><td><span class="phone-label">${tr('Sortierung')} </span>${s.sort}</td><td><span class="phone-label">${tr('Subnetze')} </span>${fmtNum(s.subnet_count)}</td>
           <td class="actions-col"><div class="row-actions"><button class="btn ghost icon sm" data-act="sec-edit" data-id="${s.id}" title="${tr('Bearbeiten')}">${icon('edit')}</button>
           <button class="btn ghost icon sm danger" data-act="sec-del" data-id="${s.id}" title="${tr('Löschen')}">${icon('trash')}</button></div></td></tr>`).join('')}
         </tbody></table></div></div>`;
@@ -1299,7 +1466,7 @@
             <a class="btn" href="${exportUrl('all')}" download>${icon('file')} ${tr('CSV komplett')}</a>
             <a class="btn" href="api/backup/json" download>${icon('db')} ${tr('JSON-Backup (wiederherstellbar)')}</a>
             <a class="btn" href="api/backup/db" download>${icon('db')} ${tr('SQLite-Datenbank')}</a>
-            <p class="faint" style="font-size:12.5px;margin:6px 0 0">${tr('Excel/CSV sind zum Nachschlagen, wenn das IPAM selbst nicht läuft. Das JSON-Backup kann hier wieder eingespielt werden.')}</p>
+            <p class="faint" style="font-size:13px;margin:8px 0 0">${tr('Excel/CSV sind zum Nachschlagen, wenn das IPAM selbst nicht läuft. Das JSON-Backup kann hier wieder eingespielt werden.')}</p>
           </div></div>
           <div class="card"><div class="card-head"><h2>${icon('restore')} ${tr('Wiederherstellen')}</h2></div><div class="card-body">
             <p style="margin-top:0">${tr('Spielt ein JSON-Backup ein und <b>ersetzt</b> alle Bereiche, VLANs, Subnetze, IP-Bereiche und Adressen. Benutzer bleiben unverändert. Vorher wird automatisch eine Sicherung der aktuellen Datenbank angelegt.')}</p>
@@ -1309,8 +1476,8 @@
         </div>
         <div class="card"><div class="card-head"><h2>${icon('clock')} ${tr('Automatische Sicherungen')}</h2></div><div class="card-body">
           <p style="margin-top:0" class="muted">${b.keep ? tr('Täglich wird eine Kopie der Datenbank auf dem Server abgelegt (die letzten {n} werden behalten):', { n: b.keep }) : tr('Die tägliche Sicherung ist abgeschaltet (IPAM_BACKUP_KEEP=0). Ordner:')}<br><span class="mono" style="font-size:12px">${esc(b.dir)}</span></p>
-          ${b.files.length ? `<div class="table-wrap"><table class="t"><thead><tr><th>${tr('Datei')}</th><th>${tr('Größe')}</th><th>${tr('Zeit')}</th><th></th></tr></thead><tbody>${b.files.slice(0, 30).map((f) => `<tr><td class="mono">${esc(f.name)}</td><td class="muted">${(f.size / 1024).toFixed(0)} KB</td><td class="muted">${esc(fmtDate(f.mtime))}</td><td class="actions-col"><button class="btn sm" data-act="restore-copy" data-f="${esc(f.name)}">${tr('Einspielen…')}</button></td></tr>`).join('')}</tbody></table></div>` : `<p class="faint">${tr('Noch keine Sicherungen.')}</p>`}
-          <p class="faint" style="font-size:12.5px">${tr('Notfallzugang ohne Weboberfläche:')}<br><span class="mono">python app.py reset-password &lt;${tr('benutzer')}&gt;</span></p>
+          ${b.files.length ? `<div class="table-wrap"><table class="t"><thead><tr><th>${tr('Datei')}</th><th></th></tr></thead><tbody>${b.files.slice(0, 30).map((f) => `<tr><td><span class="mono">${esc(f.name)}</span><div class="muted">${esc(fmtDate(f.mtime))} · ${fmtNum(Math.round(f.size / 1024))} KB</div></td><td class="actions-col"><button class="btn sm" data-act="restore-copy" data-f="${esc(f.name)}">${tr('Einspielen…')}</button></td></tr>`).join('')}</tbody></table></div>` : `<p class="faint">${tr('Noch keine Sicherungen.')}</p>`}
+          <p class="faint" style="font-size:13px">${tr('Notfallzugang ohne Weboberfläche:')}<br><span class="mono">python app.py reset-password &lt;${tr('benutzer')}&gt;</span></p>
         </div></div></div>`;
     }
     $('#view').innerHTML = `<div class="page-head"><div class="titles"><h1>${tr('Verwaltung')}</h1></div></div>
@@ -1334,7 +1501,7 @@
   function sectionModal(s = null) {
     formModal({
       title: s ? tr('Bereich bearbeiten') : tr('Bereich anlegen'), size: 'sm',
-      fields: `<div class="field"><label>Name</label><input class="input" name="name" value="${esc(s ? s.name : '')}" autofocus placeholder="${tr('z. B. Zuhause, Rechenzentrum, VPN')}"></div>
+      fields: `<div class="field"><label>${tr('Name')}</label><input class="input" name="name" value="${esc(s ? s.name : '')}" autofocus placeholder="${tr('z. B. Zuhause, Rechenzentrum, VPN')}"></div>
         <div class="field"><label>${tr('Beschreibung')}</label><input class="input" name="description" value="${esc(s ? s.description : '')}"></div>
         <div class="field"><label>${tr('Sortierung')}</label><input class="input" type="number" name="sort" value="${esc(s ? s.sort : 0)}"><span class="hint">${tr('Kleinere Zahl = weiter oben')}</span></div>`,
       onSubmit: async (f) => {
@@ -1395,14 +1562,14 @@
           const items = [];
           if (r.addresses.length) {
             items.push(`<h6>${tr('Adressen')}</h6>`);
-            r.addresses.slice(0, 12).forEach((a) => items.push(`<a href="#/subnet/${a.subnet_id}?ip=${encodeURIComponent(a.ip)}"><span class="badge st-${esc(a.status)}" style="padding:2px 5px"><span class="dot"></span></span><span class="r-main">${esc(a.ip)}</span><span class="r-sub">${esc(a.hostname || a.description || a.mac)} · ${esc(a.subnet_cidr)}</span></a>`));
+            r.addresses.slice(0, 12).forEach((a) => items.push(`<a href="#/subnet/${a.subnet_id}?ip=${encodeURIComponent(a.ip)}"><span class="badge" title="${esc(state.statuses[a.status])}"><span class="dot st-${esc(a.status)}"></span></span><span class="r-main">${esc(a.ip)}</span><span class="r-sub">${esc(a.hostname || a.description || a.mac)} · ${esc(a.subnet_cidr)}</span></a>`));
           }
           if (r.subnets.length) {
             items.push(`<h6>${tr('Subnetze')}</h6>`);
             r.subnets.slice(0, 8).forEach((s) => items.push(`<a href="#/subnet/${s.id}">${icon('network')}<span class="r-main">${esc(s.cidr)}</span><span class="r-sub">${esc(s.name)} · ${esc(s.section_name)}</span></a>`));
           }
           if (r.vlans.length) {
-            items.push('<h6>VLANs</h6>');
+            items.push(`<h6>${tr('VLANs')}</h6>`);
             r.vlans.slice(0, 5).forEach((v2) => items.push(`<a href="#/vlans">${icon('layers')}<span class="r-main">VLAN ${esc(v2.number)}</span><span class="r-sub">${esc(v2.name)}</span></a>`));
           }
           res.innerHTML = items.join('') || `<div class="empty">${tr('Keine Treffer')}</div>`;
@@ -1418,6 +1585,7 @@
         e.preventDefault();
         searchSel = Math.max(0, Math.min(links.length - 1, searchSel + (e.key === 'ArrowDown' ? 1 : -1)));
         links.forEach((l, i) => l.classList.toggle('sel', i === searchSel));
+        links[searchSel]?.scrollIntoView({ block: 'nearest' });
       } else if (e.key === 'Enter') {
         const l = links[Math.max(0, searchSel)];
         if (l) l.click();
@@ -1433,7 +1601,12 @@
 
   // ================================================================== Keyboard shortcuts
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { closeMenus(); $('#shell')?.classList.remove('nav-open'); }
+    if (e.key === 'Escape' && !$('dialog[open]')) {
+      showTile(null);
+      const menu = $('.dd-menu');
+      if (menu) { menu.previousElementSibling.focus(); closeMenus(); }
+      else if ($('.nav-open')) { $('#shell').classList.remove('nav-open'); $('#menu-btn').focus(); }
+    }
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
     if (typing || e.ctrlKey || e.metaKey || e.altKey || $('dialog[open]')) return;
     if (e.key === '/' && $('#q')) { e.preventDefault(); $('#q').focus(); }
